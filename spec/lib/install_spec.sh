@@ -164,6 +164,37 @@ exit 0'
         End
     End
 
+    Describe 'upgrade_base_system()'
+        # The minirootfs is the branch's first release (.0): without an
+        # upgrade, every package it ships keeps that build, so an image built
+        # today carries libssl, musl and zlib as they were at the branch's
+        # first day, whatever fixes the branch has published since.
+        It 'upgrades every package of the build root from the configured repositories'
+            chroot() { echo "chroot $*"; }
+            When call upgrade_base_system /tmp/build
+            The output should include "chroot /tmp/build /sbin/apk upgrade --no-cache --available"
+            The status should be success
+        End
+
+        It 'fails the build when the upgrade fails'
+            chroot() { return 3; }
+            When run upgrade_base_system /tmp/build
+            The status should be failure
+            The stderr should include "apk upgrade failed"
+        End
+    End
+
+    Describe 'generate_system_squashfs() order'
+        It 'upgrades the base system after the repositories are set and before adding packages'
+            body=$(type generate_system_squashfs)
+            repos_at=$(printf '%s\n' "$body" | grep -n '/etc/apk/repositories' | head -1 | cut -d: -f1)
+            upgrade_at=$(printf '%s\n' "$body" | grep -n 'upgrade_base_system' | head -1 | cut -d: -f1)
+            add_at=$(printf '%s\n' "$body" | grep -n 'apk add --no-cache' | head -1 | cut -d: -f1)
+            When call test "${repos_at:-0}" -lt "${upgrade_at:-0}" -a "${upgrade_at:-0}" -lt "${add_at:-0}"
+            The status should be success
+        End
+    End
+
     Describe 'get_partition_device()'
         It 'handles standard disks (sda)'
             When call get_partition_device "/dev/sda" 1

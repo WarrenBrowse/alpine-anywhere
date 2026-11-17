@@ -748,6 +748,15 @@ resolve_init_system() {
     esac
 }
 
+# Bring every package the minirootfs shipped to the branch's current build.
+# The minirootfs is the branch's first release (.0) and `apk add` only installs
+# what is missing, so without this an image keeps libssl, musl and zlib as they
+# were on the branch's first day, whatever security fixes followed.
+upgrade_base_system() {
+    chroot "$1" /sbin/apk upgrade --no-cache --available \
+        || { echo "apk upgrade failed in the build root" >&2; return 1; }
+}
+
 generate_system_squashfs() {
     local squashfs_output="$1"
 
@@ -797,6 +806,8 @@ EOF
     mount -t proc proc "${build_dir}/proc"
     mount -t sysfs sysfs "${build_dir}/sys"
     mount --bind /dev "${build_dir}/dev"
+
+    upgrade_base_system "$build_dir"
 
     # Determine kernel package. --kernel-pkg overrides the platform default,
     # which lets you pick a verity-capable kernel on a Pi (linux-lts/linux-edge)
