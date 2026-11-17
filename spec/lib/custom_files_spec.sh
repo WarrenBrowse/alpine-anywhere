@@ -122,5 +122,31 @@ Describe 'custom files & custom services'
             The contents of file "$ROOT/etc/s6-linux-init/skel/rc.init" should include "hostname"
             The stderr should be present
         End
+
+        # A slot is marked verified by aa-verify. Without a payload dependency
+        # it is verified once SSH is up, so a slot whose exit never starts is
+        # kept. /etc/aa/verify-requires names the services it must wait for.
+        It 'makes aa-verify wait for every service named in verify-requires'
+            printf 'warren-exit\n' > "$ROOT/etc/aa/verify-requires"
+            When call setup_s6_init "$ROOT"
+            The status should be success
+            The path "$ROOT/etc/s6-rc/source/aa-verify/dependencies.d/warren-exit" should be exist
+            The stderr should be present
+        End
+
+        It 'leaves aa-verify on network and SSH alone without verify-requires'
+            When call setup_s6_init "$ROOT"
+            The status should be success
+            The path "$ROOT/etc/s6-rc/source/aa-verify/dependencies.d/warren-exit" should not be exist
+            The path "$ROOT/etc/s6-rc/source/aa-verify/dependencies.d/dropbear" should be exist
+            The stderr should be present
+        End
+
+        It 'refuses a verify-requires entry that names no service'
+            printf 'no-such-service\n' > "$ROOT/etc/aa/verify-requires"
+            When run setup_s6_init "$ROOT"
+            The status should be failure
+            The stderr should include "no-such-service"
+        End
     End
 End

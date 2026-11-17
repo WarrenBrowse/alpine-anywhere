@@ -338,6 +338,22 @@ EOF
         done
     fi
 
+    # Services the slot must have brought up before aa-verify marks it good,
+    # one name per line in /etc/aa/verify-requires (written by a custom
+    # script). Without it a slot is verified once network and SSH are up,
+    # whatever its payload does, and a slot whose payload never starts is
+    # kept instead of rolled back.
+    if [ -f "${root}/etc/aa/verify-requires" ]; then
+        local req
+        while IFS= read -r req || [ -n "$req" ]; do
+            [ -n "$req" ] || continue
+            [ -d "${src}/${req}" ] \
+                || die "verify-requires names ${req}, which is not an s6 service of this image"
+            _s6_dep "$src" aa-verify "$req"
+            log_info "aa-verify waits for: ${req}"
+        done < "${root}/etc/aa/verify-requires"
+    fi
+
     # --- compile the database (in chroot so paths/users resolve) -----------
     log_info "Compiling s6-rc database..."
     rm -rf "${root}/etc/s6-rc/compiled"
