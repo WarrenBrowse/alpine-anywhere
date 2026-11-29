@@ -253,6 +253,15 @@ Describe 'common.sh'
         It 'OVERLAY_DEVICE defaults to empty'
             The variable OVERLAY_DEVICE should equal ""
         End
+
+        # 3.20 reached end of life on 2026-04-01 and its kernel stopped at
+        # 6.6.142: a default on a closed branch builds images no security fix
+        # can reach.
+        It 'builds from a maintained Alpine branch when none is named'
+            unset ALPINE_VERSION
+            When run sh -c '. lib/common.sh; printf %s "$ALPINE_VERSION"'
+            The output should equal "3.24"
+        End
     End
 
     Describe '--kernel-pkg / --verity parsing'

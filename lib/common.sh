@@ -14,7 +14,7 @@ set -eu
 # Global Variables with Defaults
 # =============================================================================
 
-ALPINE_VERSION="${ALPINE_VERSION:-3.20}"
+ALPINE_VERSION="${ALPINE_VERSION:-3.24}"
 ALPINE_MIRROR="${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
 KERNEL_FLAVOR="${KERNEL_FLAVOR:-lts}"
 KERNEL_PKG="${KERNEL_PKG:-}"              # Override the install kernel apk (e.g. linux-lts, linux-edge, a custom linux-hardened); empty = auto by platform
@@ -625,9 +625,12 @@ A/B slot subcommands (run on an installed device; omit host to act locally):
   rollback                       Switch back to the other slot and reboot
   switch A|B [user@host]         Set the boot slot (reboot to activate)
   bootcount                      Bump the running slot's boot counter (boot-guard use)
+  verify-deadline                Reboot the running slot into the boot guard's
+                                   rollback if it is still unverified (run by
+                                   the image's verify deadline)
 
 Options:
-  -V, --alpine-version VERSION   Alpine version (default: 3.20)
+  -V, --alpine-version VERSION   Alpine version (default: 3.24)
   -m, --mirror URL               Alpine mirror URL
   -k, --kernel FLAVOR            Kernel flavor: lts or virt (default: lts)
   --kernel-pkg PKG               Override the install kernel apk package
