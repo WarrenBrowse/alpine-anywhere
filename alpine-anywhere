@@ -226,6 +226,7 @@ run_slot_action() {
         verify)    verify_current_slot ;;
         rollback)  rollback_slot ;;
         bootcount) increment_boot_counter ;;
+        verify-deadline) enforce_verify_deadline ;;
         switch)
             case "$TARGET_SLOT" in
                 A|B) ;;

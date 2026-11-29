@@ -354,6 +354,29 @@ EOF
         done < "${root}/etc/aa/verify-requires"
     fi
 
+    # Seconds a fresh slot gets to be verified before aa reboots it into the
+    # boot guard's rollback (/etc/aa/verify-deadline, written by a custom
+    # script). Without it an unverified slot is rolled back only when
+    # something else reboots the box.
+    if [ -f "${root}/etc/aa/verify-deadline" ]; then
+        local deadline
+        deadline=$(tr -d ' \t\r\n' < "${root}/etc/aa/verify-deadline")
+        case "$deadline" in
+            ''|*[!0-9]*) die "verify-deadline must be a number of seconds, got: ${deadline}" ;;
+        esac
+        cat > "${hd}/verify-deadline" << 'EOF'
+#!/bin/sh
+sleep "$(cat /etc/aa/verify-deadline)"
+/usr/local/bin/aa verify-deadline || true
+exec sleep 2147483647
+EOF
+        chmod +x "${hd}/verify-deadline"
+        _s6_longrun "$src" aa-verify-deadline "/usr/local/libexec/aa-s6/verify-deadline"
+        _s6_dep "$src" aa-verify-deadline mounts
+        touch "${src}/default/contents.d/aa-verify-deadline"
+        log_info "aa-verify-deadline: ${deadline}s"
+    fi
+
     # --- compile the database (in chroot so paths/users resolve) -----------
     log_info "Compiling s6-rc database..."
     rm -rf "${root}/etc/s6-rc/compiled"

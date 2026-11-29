@@ -45,7 +45,7 @@ LOCAL_MODE="${LOCAL_MODE:-false}"         # Run locally (no SSH)
 INSTALL_MODE="${INSTALL_MODE:-false}"     # Install mode (vs live mode)
 INSTALL_CONTINUE="${INSTALL_CONTINUE:-false}"  # Continue installation after pivot
 UPGRADE_MODE="${UPGRADE_MODE:-false}"     # Upgrade mode (A/B switch)
-SLOT_ACTION="${SLOT_ACTION:-}"            # Slot subcommand: status|verify|rollback|bootcount
+SLOT_ACTION="${SLOT_ACTION:-}"            # Slot subcommand: status|verify|rollback|bootcount|switch|verify-deadline
 INIT_SYSTEM="${INIT_SYSTEM:-}"            # Init system: openrc|s6 (empty = auto: s6 if hardened else openrc)
 TARGET_SLOT="${TARGET_SLOT:-}"            # Destination/boot slot: A|B (install dest; aa switch target)
 OVERLAY_DEVICE="${OVERLAY_DEVICE:-}"      # Device for persistent overlay
@@ -868,7 +868,7 @@ parse_arguments() {
                 UPGRADE_MODE=true
                 shift
                 ;;
-            status|verify|rollback|bootcount|switch)
+            status|verify|rollback|bootcount|switch|verify-deadline)
                 SLOT_ACTION="$1"
                 shift
                 ;;

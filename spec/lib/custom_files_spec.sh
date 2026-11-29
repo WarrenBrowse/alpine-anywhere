@@ -148,5 +148,32 @@ Describe 'custom files & custom services'
             The status should be failure
             The stderr should include "no-such-service"
         End
+
+        # A slot that never gets verified is only rolled back at its next
+        # boot. /etc/aa/verify-deadline asks for that boot: once the deadline
+        # passes on an unverified slot, aa reboots it into the boot guard.
+        It 'starts the verify deadline when the image sets one'
+            printf '600\n' > "$ROOT/etc/aa/verify-deadline"
+            When call setup_s6_init "$ROOT"
+            The status should be success
+            The path "$ROOT/etc/s6-rc/source/aa-verify-deadline/type" should be exist
+            The path "$ROOT/etc/s6-rc/source/default/contents.d/aa-verify-deadline" should be exist
+            The contents of file "$ROOT/usr/local/libexec/aa-s6/verify-deadline" should include "aa verify-deadline"
+            The stderr should be present
+        End
+
+        It 'runs no verify deadline without one'
+            When call setup_s6_init "$ROOT"
+            The status should be success
+            The path "$ROOT/etc/s6-rc/source/aa-verify-deadline" should not be exist
+            The stderr should be present
+        End
+
+        It 'refuses a verify deadline that is not a number of seconds'
+            printf '10m\n' > "$ROOT/etc/aa/verify-deadline"
+            When run setup_s6_init "$ROOT"
+            The status should be failure
+            The stderr should include "verify-deadline"
+        End
     End
 End

@@ -476,6 +476,50 @@ Describe 'upgrade.sh'
         End
     End
 
+    Describe 'enforce_verify_deadline()'
+        setup_deadline() {
+            mount_boot() { :; }
+            umount_boot() { :; }
+            get_current_slot() { echo B; }
+            BOOT_MNT=$(mktemp -d)
+            REBOOTED="$BOOT_MNT/rebooted"
+            reboot_now() { : > "$REBOOTED"; }
+        }
+        cleanup_deadline() { rm -rf "$BOOT_MNT"; }
+        Before 'setup_deadline'
+        After 'cleanup_deadline'
+
+        It 'leaves a verified slot alone'
+            printf 'SLOT_A_VERSION=3.20\nSLOT_A_VERIFIED=true\nSLOT_B_VERSION=3.24\nSLOT_B_VERIFIED=true\n' > "$BOOT_MNT/slots.meta"
+            When call enforce_verify_deadline
+            The status should be success
+            The path "$REBOOTED" should not be exist
+            The stderr should include "verified"
+        End
+
+        It 'reboots an unverified slot into the boot guard when the other slot is a verified image'
+            printf 'SLOT_A_VERSION=3.20\nSLOT_A_VERIFIED=true\nSLOT_B_VERSION=3.24\nSLOT_B_VERIFIED=false\n' > "$BOOT_MNT/slots.meta"
+            When call enforce_verify_deadline
+            The status should be success
+            The path "$REBOOTED" should be exist
+            The contents of file "$BOOT_MNT/aa.log" should include "verify-deadline"
+            The stderr should include "rolls back to A"
+        End
+
+        It 'keeps an unverified slot when the other slot is no verified image to land on'
+            printf 'SLOT_A_VERSION=3.20\nSLOT_A_VERIFIED=false\nSLOT_B_VERSION=3.24\nSLOT_B_VERIFIED=false\n' > "$BOOT_MNT/slots.meta"
+            When call enforce_verify_deadline
+            The status should be success
+            The path "$REBOOTED" should not be exist
+            The stderr should include "keeping"
+        End
+
+        It 'is reachable as the verify-deadline slot action'
+            When call parse_arguments verify-deadline
+            The variable SLOT_ACTION should equal "verify-deadline"
+        End
+    End
+
     Describe 'Upgrade constants'
         It 'defines max boot attempts'
             The variable MAX_BOOT_ATTEMPTS should equal 1

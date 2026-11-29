@@ -398,6 +398,38 @@ increment_boot_counter() {
     umount_boot
 }
 
+# Clean reboot through the running init; forced when no init answers.
+reboot_now() {
+    reboot 2>/dev/null || busybox reboot -f 2>/dev/null || reboot -f
+}
+
+# Reboot a slot still unverified once its image's verify deadline has passed,
+# so the boot guard rolls it back on that boot. A slot that boots without its
+# payload otherwise stays up, serving nothing, until something reboots it, and
+# a box whose network never came back has no operator able to. Acts only when
+# the other slot is a verified image to land on: rebooting towards nothing
+# better would only trade a broken slot for a boot loop.
+enforce_verify_deadline() {
+    mount_boot
+    local current other
+    current=$(get_current_slot)
+    if [ "$current" = "A" ]; then other=B; else other=A; fi
+    if [ "$(get_slot_meta "$current" VERIFIED)" = "true" ]; then
+        aa_log "verify-deadline: slot $current verified, nothing to do"
+        umount_boot
+        return 0
+    fi
+    if [ "$(get_slot_meta "$other" VERIFIED)" != "true" ] \
+        || [ -z "$(get_slot_meta "$other" VERSION)" ]; then
+        aa_log "verify-deadline: slot $current unverified but slot $other is no verified image, keeping $current"
+        umount_boot
+        return 0
+    fi
+    aa_log "verify-deadline: slot $current still unverified, rebooting so the boot guard rolls back to $other"
+    umount_boot
+    reboot_now
+}
+
 # Switch back to the other slot and reboot
 rollback_slot() {
     mount_boot
