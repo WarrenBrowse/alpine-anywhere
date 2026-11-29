@@ -186,7 +186,8 @@ exit 0'
 
     Describe 'generate_system_squashfs() order'
         It 'upgrades the base system after the repositories are set and before adding packages'
-            body=$(type generate_system_squashfs)
+            # From the source, not `type`: dash prints no function body.
+            body=$(sed -n '/^generate_system_squashfs() {/,/^}/p' lib/install.sh)
             repos_at=$(printf '%s\n' "$body" | grep -n '/etc/apk/repositories' | head -1 | cut -d: -f1)
             upgrade_at=$(printf '%s\n' "$body" | grep -n 'upgrade_base_system' | head -1 | cut -d: -f1)
             add_at=$(printf '%s\n' "$body" | grep -n 'apk add --no-cache' | head -1 | cut -d: -f1)
