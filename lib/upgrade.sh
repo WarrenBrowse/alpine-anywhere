@@ -24,7 +24,13 @@
 BOOT_MNT="/mnt/aa-boot"
 # Lock file serialising every aa command that mounts the boot partition (see
 # acquire_boot_lock), and the flock binary taking it (busybox applet on Alpine).
-AA_BOOT_LOCK="${AA_BOOT_LOCK:-/run/aa-boot.lock}"
+# The lock lives in a root-only (0700) directory: Linux grants an exclusive
+# flock on a read-only descriptor, so a lock file any account can open is a
+# lock any account (the exit's own unprivileged user) can hold for ever.
+AA_BOOT_LOCK="${AA_BOOT_LOCK:-/run/aa/boot.lock}"
+# Seconds a command waits for the lock before giving up (the boot-time verify
+# waits without a bound). Longer than any persist's build.
+AA_BOOT_LOCK_WAIT="${AA_BOOT_LOCK_WAIT:-1800}"
 AA_FLOCK="${AA_FLOCK:-flock}"
 # How a command treats the lock: strict (default: upgrade, switch, rollback,
 # status, verify-deadline, install) refuses when the lock cannot be taken;
@@ -128,20 +134,36 @@ acquire_boot_lock() {
         return 0
     fi
     # Probe in a subshell first: a failed redirection on `exec` (a special
-    # built-in) makes a non-interactive shell exit.
-    if ! ( exec 9>>"$AA_BOOT_LOCK" ) 2>/dev/null; then
+    # built-in) makes a non-interactive shell exit. umask 077: the directory
+    # and the file are root's alone.
+    local lock_dir old_umask
+    lock_dir=$(dirname "$AA_BOOT_LOCK")
+    if ! ( umask 077; mkdir -p "$lock_dir" && chmod 700 "$lock_dir" && exec 9>>"$AA_BOOT_LOCK" ) 2>/dev/null; then
         boot_lock_unavailable "Cannot open ${AA_BOOT_LOCK}"
         return 0
     fi
+    old_umask=$(umask)
+    umask 077
     exec 9>>"$AA_BOOT_LOCK"
+    umask "$old_umask"
     if ! "$AA_FLOCK" -n 9; then
-        log_info "Waiting for another aa command to release the boot partition (${AA_BOOT_LOCK})..."
-        if ! "$AA_FLOCK" 9; then
-            if [ "$AA_LOCK_MODE" = verify ]; then
+        if [ "$AA_LOCK_MODE" = verify ]; then
+            log_info "Waiting for another aa command to release the boot partition (${AA_BOOT_LOCK})..."
+            if ! "$AA_FLOCK" 9; then
                 log_warn "Could not lock ${AA_BOOT_LOCK}: boot partition access is not serialised"
                 return 0
             fi
-            die "Could not lock ${AA_BOOT_LOCK}: nothing was changed on the boot partition"
+        else
+            # busybox flock has no -w: a bounded wait is a loop on -n.
+            log_info "Waiting for another aa command to release the boot partition (${AA_BOOT_LOCK}, up to ${AA_BOOT_LOCK_WAIT} s)..."
+            local waited=0
+            until "$AA_FLOCK" -n 9; do
+                if [ "$waited" -ge "$AA_BOOT_LOCK_WAIT" ]; then
+                    die "Gave up after ${AA_BOOT_LOCK_WAIT} s waiting for ${AA_BOOT_LOCK}: another aa command (an upgrade?) still holds the boot partition. Nothing was changed; retry once it has ended."
+                fi
+                sleep 1
+                waited=$((waited + 1))
+            done
         fi
     fi
     AA_BOOT_LOCK_HELD=1

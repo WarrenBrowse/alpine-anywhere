@@ -98,7 +98,8 @@ Describe 'upgrade.sh'
             get_part_dev() { echo "/dev/sda$2"; }
             LK_DIR=$(mktemp -d)
             BOOT_MNT="$LK_DIR/mnt"
-            AA_BOOT_LOCK="$LK_DIR/lock"
+            AA_BOOT_LOCK="$LK_DIR/run/aa/boot.lock"
+            AA_BOOT_LOCK_WAIT=2
             LK_LOG="$LK_DIR/calls"
             : > "$LK_LOG"
             export AA_MOUNTS_FILE="$LK_DIR/mounts"
@@ -106,12 +107,16 @@ Describe 'upgrade.sh'
             printf '/dev/sda1 %s ext4 rw 0 0\n' "$BOOT_MNT" > "$AA_MOUNTS_FILE"
             mount() { echo "mount $*" >> "$LK_LOG"; }
             umount() { echo "umount $*" >> "$LK_LOG"; : > "$AA_MOUNTS_FILE"; }
-            # flock stand-in: busy for a non-blocking try, granted when blocking.
+            # flock stand-in: the first non-blocking try finds the lock busy,
+            # the next ones get it; a blocking call is granted at once.
             AA_FLOCK="$LK_DIR/flock"
-            printf '#!/bin/sh\n[ "$1" = -n ] && { echo "flock-try $*" >> "%s"; exit 1; }\necho "flock $*" >> "%s"\n' \
-                "$LK_LOG" "$LK_LOG" > "$AA_FLOCK"
+            printf '#!/bin/sh\nif [ "$1" = -n ]; then\n  if [ -e "%s.tried" ]; then echo "flock ok" >> "%s"; exit 0; fi\n  : > "%s.tried"; echo "flock busy" >> "%s"; exit 1\nfi\necho "flock $*" >> "%s"\n' \
+                "$LK_LOG" "$LK_LOG" "$LK_LOG" "$LK_LOG" "$LK_LOG" > "$AA_FLOCK"
             chmod +x "$AA_FLOCK"
             unset AA_BOOT_LOCK_HELD
+        }
+        lock_perms() {
+            printf '%s %s\n' "$(ls -ld "$LK_DIR/run/aa" | cut -c1-10)" "$(ls -l "$AA_BOOT_LOCK" | cut -c1-10)"
         }
         cleanup_lock() { rm -rf "$LK_DIR"; unset AA_MOUNTS_FILE AA_BOOT_LOCK_HELD; }
         Before 'setup_lock'
@@ -121,10 +126,34 @@ Describe 'upgrade.sh'
             # run, not call: the lock fd 9 must not land in the spec runner.
             When run mount_boot
             The stderr should include "Waiting for another aa command"
-            The line 1 of contents of file "$LK_LOG" should equal "flock-try -n 9"
-            The line 2 of contents of file "$LK_LOG" should equal "flock 9"
+            The line 1 of contents of file "$LK_LOG" should equal "flock busy"
+            The line 2 of contents of file "$LK_LOG" should equal "flock ok"
             The line 3 of contents of file "$LK_LOG" should start with "umount"
             The path "$AA_BOOT_LOCK" should be exist
+        End
+
+        It 'gives up after its bound, untouched, while the lock stays busy'
+            printf '#!/bin/sh\nexit 1\n' > "$AA_FLOCK"
+            When run mount_boot
+            The status should be failure
+            The stderr should include "Gave up after 2 s"
+            The contents of file "$LK_LOG" should not include "mount"
+        End
+
+        It 'lets the boot-time verify wait without a bound'
+            AA_LOCK_MODE=verify
+            When run mount_boot
+            The stderr should include "Waiting for another aa command"
+            The line 2 of contents of file "$LK_LOG" should equal "flock 9"
+            The line 3 of contents of file "$LK_LOG" should start with "umount"
+        End
+
+        It 'keeps the lock where only root can open it'
+            # Linux grants an exclusive flock on a read-only descriptor: a lock
+            # file any account can open is a lock any account can hold forever.
+            run_and_report() { ( mount_boot ) 2>/dev/null; lock_perms; }
+            When call run_and_report
+            The output should equal "drwx------ -rw-------"
         End
 
         It 'proceeds unlocked when flock is missing, so the boot-time verify is never blocked'
