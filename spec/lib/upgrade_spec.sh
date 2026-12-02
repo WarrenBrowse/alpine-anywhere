@@ -511,6 +511,17 @@ Describe 'upgrade.sh'
             The stderr should be defined
         End
 
+        It 'keeps the boot count of a slot put back under the loader with keep-count'
+            rm -f "$BOOT_MNT/config.txt" "$BOOT_MNT/cmdline.txt"
+            mkdir -p "$BOOT_MNT/extlinux"
+            echo 'DEFAULT alpine-A' > "$BOOT_MNT/extlinux/extlinux.conf"
+            printf 'SLOT_B_VERSION=3.20\nSLOT_B_VERIFIED=false\nSLOT_B_BOOT_COUNT=1\n' > "$BOOT_MNT/slots.meta"
+            When call switch_slot B keep-count
+            The contents of file "$BOOT_MNT/slots.meta" should include "SLOT_B_BOOT_COUNT=1"
+            The contents of file "$BOOT_MNT/extlinux/extlinux.conf" should include "DEFAULT alpine-B"
+            The stderr should be defined
+        End
+
         It 'lets the boot guard give a slot switched to after failed boots its retry, not a rollback'
             rm -f "$BOOT_MNT/config.txt" "$BOOT_MNT/cmdline.txt"
             mkdir -p "$BOOT_MNT/extlinux"
@@ -663,6 +674,60 @@ Describe 'upgrade.sh'
         It 'is reachable as the verify-deadline slot action'
             When call parse_arguments verify-deadline
             The variable SLOT_ACTION should equal "verify-deadline"
+        End
+    End
+
+    Describe 'run_upgrade() second persist without a reboot'
+        # The first persist pointed the loader at B; the node still runs A.
+        # A second persist targets B again: the slot the loader boots.
+        setup_ru() {
+            get_boot_disk() { echo /dev/sda; }
+            get_part_dev() { echo "/dev/sda$2"; }
+            get_current_slot() { echo A; }
+            mount_boot() { :; }
+            umount_boot() { :; }
+            assert_build_inputs_known() { :; }
+            generate_system_squashfs() { :; }
+            place_slot_kernel() { :; }
+            verity_enabled() { return 1; }
+            BOOT_MNT=$(mktemp -d)
+            export AA_MOUNTS_FILE="${BOOT_MNT}.mounts"
+            printf '/dev/sda2 /media/root-ro squashfs ro 0 0\n/dev/sda1 %s ext4 rw 0 0\n' "$BOOT_MNT" > "$AA_MOUNTS_FILE"
+            mkdir -p "$BOOT_MNT/extlinux" "$BOOT_MNT/grub"
+            echo 'DEFAULT alpine-B' > "$BOOT_MNT/extlinux/extlinux.conf"
+            echo 'set default=alpine-B' > "$BOOT_MNT/grub/grub_aa_default.cfg"
+            echo B > "$BOOT_MNT/current_slot"
+            printf 'SLOT_A_VERSION=3.24\nSLOT_A_VERIFIED=true\nSLOT_A_BOOT_COUNT=0\nSLOT_B_VERSION=3.24\nSLOT_B_VERIFIED=false\nSLOT_B_BOOT_COUNT=0\n' \
+                > "$BOOT_MNT/slots.meta"
+            DRY_RUN=false FORCE=true
+        }
+        cleanup_ru() { rm -rf "$BOOT_MNT" "${BOOT_MNT}.mounts"; unset AA_MOUNTS_FILE; DRY_RUN=true; }
+        Before 'setup_ru'
+        After 'cleanup_ru'
+        # errexit as in the real script, so a death in $(...) stops the upgrade.
+        upgrade_errexit() { set -e; run_upgrade 3.24; }
+
+        It 'puts the loader back on the running slot before overwriting the slot it points at'
+            write_image_to_device() { die "killed mid-write"; }
+            When run upgrade_errexit
+            The status should be failure
+            The stderr should include "killed mid-write"
+            The contents of file "$BOOT_MNT/extlinux/extlinux.conf" should include "DEFAULT alpine-A"
+            The contents of file "$BOOT_MNT/grub/grub_aa_default.cfg" should include "alpine-A"
+            The contents of file "$BOOT_MNT/current_slot" should include "A"
+            The contents of file "$BOOT_MNT/slots.meta" should not include "SLOT_B_VERSION="
+            The stdout should be defined
+        End
+
+        It 'points the loader at the new slot once it is written'
+            write_image_to_device() { echo deadbeef; }
+            When run upgrade_errexit
+            The status should be success
+            The contents of file "$BOOT_MNT/extlinux/extlinux.conf" should include "DEFAULT alpine-B"
+            The contents of file "$BOOT_MNT/current_slot" should include "B"
+            The contents of file "$BOOT_MNT/slots.meta" should include "SLOT_B_VERSION=3.24"
+            The stdout should be defined
+            The stderr should be defined
         End
     End
 

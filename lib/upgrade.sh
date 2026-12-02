@@ -360,8 +360,10 @@ install_to_slot() {
 # Point the bootloader at a slot by editing the EXISTING boot config in place.
 # Runs on the installed device, so it must not depend on build-time vars like
 # DETECTED_PLATFORM - it detects the bootloader from the files actually present.
+# switch_slot SLOT [keep-count]: keep-count leaves SLOT's boot count alone
+# (used to put the loader back on the slot that is running).
 switch_slot() {
-    local new_slot="$1"
+    local new_slot="$1" count_mode="${2:-}"
     local disk slot_dev partnum
     disk=$(get_boot_disk)
     partnum=$(slot_to_partnum "$new_slot")
@@ -385,7 +387,7 @@ switch_slot() {
     # very next boot; VERIFIED stays as it is, so an unverified slot still gets
     # exactly one retry. Written before the loader edit: a crash in between
     # leaves a reset count on a slot nothing boots.
-    set_slot_meta "$new_slot" "BOOT_COUNT" "0"
+    [ "$count_mode" = keep-count ] || set_slot_meta "$new_slot" "BOOT_COUNT" "0"
 
     # Per-slot verity: enable aaverity=1 iff THIS slot was built with dm-verity
     # (its slots.meta carries a ROOT_HASH). This is detected from the on-disk
@@ -561,6 +563,13 @@ run_upgrade() {
         confirm_action "Proceed with upgrade?"
     fi
 
+    # The target is always the slot opposite the running one, and a previous
+    # persist with no reboot since has already pointed the loader at it. Put
+    # the loader back on the running slot before overwriting the target, so
+    # an interruption (killed persist, power loss) boots what runs, never a
+    # half-written slot or a half-copied kernel the boot guard cannot reach.
+    # The running slot keeps its boot count: this is no new attempt at it.
+    switch_slot "$current" keep-count
     install_to_slot "$target" "$version"
     switch_slot "$target"
     umount_boot
