@@ -1151,6 +1151,17 @@ bake_management_tools() {
         return 0
     fi
     log_info "Baking 'aa' command + alpine-anywhere tool into image..."
+    # Every aa command that writes the boot partition takes its lock with
+    # flock and refuses without it (lib/upgrade.sh): an image with no flock
+    # would ship a node whose aa can upgrade, switch or roll back nothing.
+    # Alpine's busybox provides the applet (/usr/bin/flock); util-linux-misc
+    # a full one. Links are tested as links: their absolute targets resolve
+    # on the build host, not in the image.
+    local fl found=""
+    for fl in usr/bin/flock bin/flock usr/sbin/flock sbin/flock; do
+        if [ -L "${root}/${fl}" ] || [ -x "${root}/${fl}" ]; then found="$fl"; break; fi
+    done
+    [ -n "$found" ] || die "The image has no flock (looked for /usr/bin/flock, /bin/flock, /usr/sbin/flock, /sbin/flock): aa needs it for the boot partition lock. Keep busybox's flock applet, or add util-linux-misc."
     # The A/B boot-guard itself (init.aa) is injected into the initramfs by
     # wrap_boot_initramfs (called from generate_system_squashfs); here we only
     # install the userspace aa-verify service that COMMITS a healthy boot

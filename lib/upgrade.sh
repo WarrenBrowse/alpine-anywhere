@@ -33,11 +33,24 @@ AA_BOOT_LOCK="${AA_BOOT_LOCK:-/run/aa/boot.lock}"
 AA_BOOT_LOCK_WAIT="${AA_BOOT_LOCK_WAIT:-1800}"
 AA_FLOCK="${AA_FLOCK:-flock}"
 # How a command treats the lock: strict (default: upgrade, switch, rollback,
-# status, verify-deadline, install) refuses when the lock cannot be taken;
-# lenient (bootcount) goes on unlocked only when flock or the lock file is
-# unavailable; verify (the boot-time `aa verify`) also goes on when its wait
-# fails, because a slot left unverified is rolled back at its next boot.
+# status, install) refuses when the lock cannot be taken; lenient (bootcount)
+# goes on unlocked only when flock or the lock file is unavailable; verify
+# waits without a bound and goes on when no lock can be had (see
+# slot_action_lock_mode).
 AA_LOCK_MODE="${AA_LOCK_MODE:-strict}"
+
+# Lock mode of a slot action. verify: a slot left unverified is rolled back at
+# its next boot, so the boot-time verify must never stop on the lock.
+# verify-deadline: it exists to reboot a slot that never verified and its
+# service runs it once, so refusing or giving up would leave such a node on
+# that slot for ever; it only reads the records and reboots.
+slot_action_lock_mode() {
+    case "$1" in
+        verify|verify-deadline) echo verify ;;
+        bootcount)              echo lenient ;;
+        *)                      echo strict ;;
+    esac
+}
 # A slot that boots into the OS but fails to reach the verified/healthy state
 # rolls back after this many unverified boots. 1 = give it a single retry then
 # roll back (a healthy slot self-verifies on its first boot, count 0->1->reset).

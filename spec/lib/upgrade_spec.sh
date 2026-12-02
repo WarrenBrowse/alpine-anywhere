@@ -226,6 +226,33 @@ Describe 'upgrade.sh'
         End
     End
 
+    Describe 'slot_action_lock_mode()'
+        # verify-deadline exists to reboot a slot that never verified; its
+        # service runs it once. Refusing or giving up on the lock would leave
+        # such a node on that slot for ever, so it treats the lock as verify
+        # does: it waits without a bound, and goes on unlocked when no lock
+        # can be had.
+        It 'lets the verify deadline treat the lock as the boot-time verify does'
+            When call slot_action_lock_mode verify-deadline
+            The output should equal verify
+        End
+        It 'keeps verify on its unbounded wait'
+            When call slot_action_lock_mode verify
+            The output should equal verify
+        End
+        It 'lets bootcount go on unlocked only when no lock can be had'
+            When call slot_action_lock_mode bootcount
+            The output should equal lenient
+        End
+        It 'keeps switch, rollback and status strict'
+            check_strict() { for a in switch rollback status; do slot_action_lock_mode "$a"; done; }
+            When call check_strict
+            The output should equal "strict
+strict
+strict"
+        End
+    End
+
     Describe 'boot partition lock, with a real flock'
         # The stubs above prove the call order only. These take the real lock
         # (util-linux flock on the CI runner, busybox flock on a node).

@@ -381,6 +381,9 @@ exit 0'
         setup() {
             ROOT=$(mktemp -d)
             INSTALL_BASE_DIR="$PWD"
+            # busybox's flock applet, as an Alpine root carries it.
+            mkdir -p "$ROOT/usr/bin"
+            ln -s /bin/busybox "$ROOT/usr/bin/flock"
         }
         cleanup() { rm -rf "$ROOT"; }
         Before 'setup'
@@ -395,6 +398,15 @@ exit 0'
             The path "$ROOT/usr/local/lib/aa/common.sh" should be exist
             The path "$ROOT/usr/local/share/alpine-anywhere" should not be exist
             The stderr should be defined
+        End
+
+        It 'fails the image build when the image has no flock'
+            # Without flock every aa command but verify refuses on the node,
+            # and the boot partition lock is gone on every node of the image.
+            rm -f "$ROOT/usr/bin/flock"
+            When run bake_management_tools "$ROOT"
+            The status should be failure
+            The stderr should include "flock"
         End
 
     End

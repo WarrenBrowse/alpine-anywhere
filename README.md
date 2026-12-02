@@ -86,12 +86,15 @@ boot) and holds it until it exits. A second command waits and prints
 `Waiting for another aa command to release the boot partition (/run/aa/boot.lock, up to 1800 s)...`;
 after 1800 s (`AA_BOOT_LOCK_WAIT`) it gives up with
 `Gave up after 1800 s waiting for /run/aa/boot.lock` and changes nothing. The
-boot-time `aa verify` waits without a bound. Ctrl-C or TERM on a waiting
-command exits it without touching the mount the holder uses.
+boot-time `aa verify` and the verify deadline wait without a bound: both exist
+to settle a slot that may never verify, and the deadline runs once per boot.
+Ctrl-C or TERM on a waiting command exits it without touching the mount the
+holder uses.
 
 Without `flock`, or when the lock file cannot be opened, `upgrade`, `switch`,
-`rollback`, `status` and `verify-deadline` refuse; only `verify` and
-`bootcount` go on unlocked.
+`rollback` and `status` refuse; `verify`, `verify-deadline` and `bootcount` go
+on unlocked. An image build fails when the image has no `flock` (busybox's
+applet, or util-linux-misc), so no node ships without the lock.
 
 A node runs the `aa` baked into its slots, not the copy an upgrade brings. Until
 both of its slots carry a build with the lock, its own `aa` commands (the boot
