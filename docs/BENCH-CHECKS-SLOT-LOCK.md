@@ -125,9 +125,10 @@ The next persist rewrites the slot.
 ## 10. A persist from an unverified running slot is refused
 
 On a node whose running slot shows `Verified: false` (step 8 before its
-rollback, for instance), a persist without `--force` ends
+rollback, for instance), a persist ends
 `Refusing to upgrade: the running slot <X> is not verified`, and the other slot
-is unchanged.
+is unchanged; the same with `deploy-exit.sh -f`, whose `-f` reaches `aa` as `-f`
+and only skips prompts.
 
 ## Clean-up
 

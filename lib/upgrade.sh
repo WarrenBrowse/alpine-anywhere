@@ -659,10 +659,10 @@ run_upgrade() {
     # verify deadline then has no slot to reboot into. A persist right after a
     # boot waits for `aa status` to show the running slot verified.
     if [ "$(get_slot_meta "$current" VERIFIED)" != "true" ]; then
-        if [ "$FORCE" != "true" ]; then
-            die "Refusing to upgrade: the running slot $current is not verified, and slot $target is its only fallback. Wait for 'aa status' to show slot $current verified (aa verify runs once the slot is healthy), or pass --force to overwrite the fallback anyway."
+        if [ "$REPLACE_VERIFIED_FALLBACK" != "true" ]; then
+            die "Refusing to upgrade: the running slot $current is not verified, and slot $target is its only fallback. Wait for 'aa status' to show slot $current verified (aa verify runs once the slot is healthy), or pass --replace-verified-fallback to overwrite the fallback anyway (-f does not)."
         fi
-        log_warn "Running slot $current is not verified: --force overwrites slot $target, its only fallback"
+        log_warn "Running slot $current is not verified: --replace-verified-fallback overwrites slot $target, its only fallback"
     fi
 
     if [ "$DRY_RUN" = "true" ]; then

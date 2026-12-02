@@ -76,7 +76,7 @@ Run `alpine-anywhere --help` for the full option list.
   rewrites it.
 - An upgrade refuses to start while the running slot is unverified (its target
   is the only fallback); wait for `aa status` to show the slot verified, or pass
-  `--force`.
+  `--replace-verified-fallback` (`-f` only skips prompts and does not override it).
 
 ### The boot partition lock
 

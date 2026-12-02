@@ -177,6 +177,7 @@ run_on_remote() {
     [ "$VERBOSE" = "true" ] && remote_cmd="$remote_cmd -v"
     [ "$DRY_RUN" = "true" ] && remote_cmd="$remote_cmd -n"
     [ "$FORCE" = "true" ] && remote_cmd="$remote_cmd -f"
+    [ "$REPLACE_VERIFIED_FALLBACK" = "true" ] && remote_cmd="$remote_cmd --replace-verified-fallback"
     [ -n "$ALPINE_VERSION" ] && remote_cmd="$remote_cmd -V $(shell_quote "$ALPINE_VERSION")"
     [ -n "$ALPINE_MIRROR" ] && remote_cmd="$remote_cmd -m $(shell_quote "$ALPINE_MIRROR")"
     [ -n "$KERNEL_FLAVOR" ] && remote_cmd="$remote_cmd -k $(shell_quote "$KERNEL_FLAVOR")"

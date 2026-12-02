@@ -25,6 +25,10 @@ SSH_FINGERPRINT="${SSH_FINGERPRINT:-}"    # Expected host-key fingerprint (out-o
 DRY_RUN="${DRY_RUN:-false}"
 VERBOSE="${VERBOSE:-false}"
 FORCE="${FORCE:-false}"
+# Upgrade only: overwrite the other slot even though the running slot is not
+# verified (the other slot is then the node's only fallback). A long flag of
+# its own: -f/--force only skips prompts, and callers pass it by habit.
+REPLACE_VERIFIED_FALLBACK="${REPLACE_VERIFIED_FALLBACK:-false}"
 EXTRA_PACKAGES="${EXTRA_PACKAGES:-}"
 CUSTOM_SCRIPT="${CUSTOM_SCRIPT:-}"        # User script run inside the image chroot at build
 CUSTOM_FILES="${CUSTOM_FILES:-}"          # File or dir staged into the chroot ($AA_CUSTOM_FILES_DIR) for the custom script
@@ -649,6 +653,8 @@ Options:
   -n, --dry-run                  Show what would be done without executing
   -v, --verbose                  Verbose output
   -f, --force                    Skip confirmation prompts
+  --replace-verified-fallback    Upgrade even though the running slot is not
+                                   verified, overwriting its only verified fallback
   --local                        Run locally (no SSH, for running on target server)
   --extra-packages PKGS          Additional packages (comma-separated)
   --version                      Print the version (git describe) and exit
@@ -796,6 +802,10 @@ parse_arguments() {
                 ;;
             -f|--force)
                 FORCE=true
+                shift
+                ;;
+            --replace-verified-fallback)
+                REPLACE_VERIFIED_FALLBACK=true
                 shift
                 ;;
             --local)

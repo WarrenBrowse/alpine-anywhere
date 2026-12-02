@@ -5,6 +5,7 @@ Describe 'upgrade.sh'
     Include lib/common.sh
     Include lib/install.sh
     Include lib/upgrade.sh
+    Include lib/exec.sh
 
     # Force the file-based fallback in get_current_slot by neutralising the
     # cmdline/disk derivation (no /proc/cmdline in the test environment).
@@ -1091,7 +1092,7 @@ EOS
             : > "${BOOT_MNT}.log"
             DRY_RUN=false
         }
-        cleanup_uv() { rm -rf "$BOOT_MNT" "${BOOT_MNT}.log"; DRY_RUN=true FORCE=true; }
+        cleanup_uv() { rm -rf "$BOOT_MNT" "${BOOT_MNT}.log"; DRY_RUN=true FORCE=true REPLACE_VERIFIED_FALLBACK=false; }
         Before 'setup_uv'
         After 'cleanup_uv'
 
@@ -1104,13 +1105,38 @@ EOS
             The stdout should be defined
         End
 
-        It 'goes on with --force'
+        It 'still refuses with -f, which only skips prompts'
+            # deploy-exit.sh passes its own -f (skip the disk-wipe prompt)
+            # through: a habitual -f must not overwrite the fallback.
             FORCE=true
+            When run run_upgrade 3.24
+            The status should be failure
+            The stderr should include "--replace-verified-fallback"
+            The contents of file "${BOOT_MNT}.log" should not include "wrote"
+            The stdout should be defined
+        End
+
+        It 'goes on with --replace-verified-fallback'
+            FORCE=true REPLACE_VERIFIED_FALLBACK=true
             When run run_upgrade 3.24
             The status should be success
             The stderr should include "not verified"
             The contents of file "${BOOT_MNT}.log" should include "wrote B"
             The stdout should be defined
+        End
+
+        It 'parses --replace-verified-fallback'
+            When call parse_arguments upgrade --replace-verified-fallback root@host
+            The variable REPLACE_VERIFIED_FALLBACK should equal true
+        End
+
+        It 'passes --replace-verified-fallback to the node, and -f as -f'
+            ssh_exec_interactive() { echo "$1"; }
+            aa_version() { echo test; }
+            show_remote() { FORCE=true REPLACE_VERIFIED_FALLBACK=true CUSTOM_SCRIPT="" CUSTOM_FILES="" SSH_HOST_KEY_DIR="" ENCRYPT_DATA=false; run_on_remote upgrade 2>/dev/null; }
+            When call show_remote
+            The output should include " -f "
+            The output should include "--replace-verified-fallback"
         End
     End
 
