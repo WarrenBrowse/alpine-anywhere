@@ -196,6 +196,7 @@ boot_mount_source() {
 # takes every write and boots nothing, and so does another device.
 assert_boot_mounted() {
     local want="${1:-}" got
+    [ -n "$want" ] || want="${AA_BOOT_PART:-}"
     [ -n "$want" ] || want=$(get_part_dev "$(get_boot_disk)" 1)
     got=$(boot_mount_source)
     [ -n "$got" ] || die "The boot partition is not mounted on ${BOOT_MNT} any more (unmounted by another command?): stopping before writing boot state. Retry once no other aa command runs."
@@ -208,12 +209,14 @@ assert_boot_mounted() {
     die "${BOOT_MNT} holds ${got}, not the boot partition ${want}: stopping before writing boot state."
 }
 
-# Mount the boot partition (partition 1) at $BOOT_MNT
+# Mount the boot partition (partition 1 of DISK, default the running system's
+# boot disk) at $BOOT_MNT, under the boot partition lock.
 mount_boot() {
-    local disk part1
+    local disk="${1:-}" part1
     acquire_boot_lock
-    disk=$(get_boot_disk)
+    [ -n "$disk" ] || disk=$(get_boot_disk)
     part1=$(get_part_dev "$disk" 1)
+    AA_BOOT_PART="$part1"
     # Recover from a prior run killed mid-flight (SSH severed on a control-host
     # load spike): its EXIT-trap umount never fired, leaving a stale mount or
     # residual files here that shadow the real boot partition, so switch_slot

@@ -2297,11 +2297,11 @@ ensure_persist_data_partition() {
 # Use `aa switch <slot>` afterwards to boot it.
 install_secondary_slot() {
     local disk="$1" slot="$2"
-    local partnum dev sq boot_dev
+    local partnum dev sq
 
     partnum=$(slot_to_partnum "$slot")
     dev=$(get_part_dev "$disk" "$partnum")
-    [ -b "$dev" ] || die "Slot $slot partition ($dev) not found - run a full install first"
+    is_block_device "$dev" || die "Slot $slot partition ($dev) not found - run a full install first"
 
     # Same last-line guard as install_to_slot (upgrade path): never write a slot
     # image over the partition backing the live root, whatever the caller thinks
@@ -2322,8 +2322,22 @@ install_secondary_slot() {
         ensure_persist_data_partition "$disk"
     fi
 
+    # The boot partition, under the lock every aa command takes, before
+    # anything is built or written (as install_to_slot does in an upgrade).
+    mount_boot "$disk"
+    assert_boot_mounted
+
     sq="/tmp/system-${slot}.squashfs"
-    generate_system_squashfs "$sq"   # builds image, wraps initramfs, saves /tmp/boot-files
+    # 9>&-: the build's children must not inherit the lock (see install_to_slot).
+    generate_system_squashfs "$sq" 9>&-   # builds image, wraps initramfs, saves /tmp/boot-files
+
+    # Drop the slot's record before its device is overwritten (see
+    # install_to_slot): an interrupted write leaves no record to boot it by.
+    assert_boot_mounted
+    set_slot_meta "$slot" "VERIFIED" "false"
+    unset_slot_meta "$slot" "VERSION"
+    assert_boot_mounted
+
     log_step "Writing image to slot $slot ($dev)..."
     local slot_sha slot_vmeta=""
     if verity_enabled; then
@@ -2332,15 +2346,10 @@ install_secondary_slot() {
     else
         slot_sha=$(write_image_to_device "$sq" "$dev")
     fi
-    log_info "Slot $slot written: $(du -h "$sq" | cut -f1)"
+    log_info "Slot $slot written: $(du -h "$sq" 2>/dev/null | cut -f1)"
 
-    boot_dev=$(get_part_dev "$disk" 1)
-    BOOT_MNT="/mnt/aa-boot"
-    mkdir -p "$BOOT_MNT"
-    require mount "$boot_dev" "$BOOT_MNT"
-    assert_mounted "$BOOT_MNT"
+    assert_boot_mounted
     place_slot_kernel "$BOOT_MNT" "$slot" "/tmp/boot-files/vmlinuz" "/tmp/boot-files/initramfs"
-    set_slot_meta "$slot" "VERSION" "$ALPINE_VERSION"
     set_slot_meta "$slot" "INSTALLED" "$(date -Iseconds)"
     set_slot_meta "$slot" "VERIFIED" "false"
     set_slot_meta "$slot" "BOOT_COUNT" "0"
@@ -2361,8 +2370,9 @@ install_secondary_slot() {
         # install of this slot, so `switch` won't spuriously add aaverity=1.
         clear_slot_verity_meta "$slot"
     fi
-    sync
-    require umount "$BOOT_MNT"
+    # VERSION last (see install_to_slot).
+    set_slot_meta "$slot" "VERSION" "$ALPINE_VERSION"
+    umount_boot
 
     rm -f "$sq"; rm -rf /tmp/boot-files
     log_info "Slot $slot installed; active slot unchanged. Boot it with: aa switch $slot && reboot"

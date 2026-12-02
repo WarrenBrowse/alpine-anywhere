@@ -522,6 +522,55 @@ Describe 'upgrade.sh'
         End
     End
 
+    Describe 'install_secondary_slot()'
+        # The twin of install_to_slot (`--install --slot B` on an existing
+        # layout): the same lock, and the same record drop before the write.
+        setup_sec() {
+            SDIR=$(mktemp -d)
+            export AA_MOUNTS_FILE="$SDIR/mounts"
+            printf '/dev/sda2 /media/root-ro squashfs ro 0 0\n' > "$AA_MOUNTS_FILE"
+            get_part_dev() { echo "/dev/sda$2"; }
+            is_block_device() { return 0; }
+            persist_enabled() { return 1; }
+            verity_enabled() { return 1; }
+            generate_system_squashfs() { echo build >> "$SDIR/log"; }
+            place_slot_kernel() { echo kernel >> "$SDIR/log"; }
+            BOOT_MNT="$SDIR/boot"
+            mkdir -p "$BOOT_MNT"
+            printf 'SLOT_B_VERSION=old\nSLOT_B_VERIFIED=true\nSLOT_A_VERSION=3.24\n' > "$BOOT_MNT/slots.meta"
+            mount_boot() {
+                echo "mount_boot $*" >> "$SDIR/log"
+                printf '/dev/sda1 %s ext4 rw 0 0\n' "$BOOT_MNT" >> "$AA_MOUNTS_FILE"
+            }
+            umount_boot() { echo umount_boot >> "$SDIR/log"; }
+        }
+        cleanup_sec() { rm -rf "$SDIR"; unset AA_MOUNTS_FILE; }
+        Before 'setup_sec'
+        After 'cleanup_sec'
+        install_sec_errexit() { set -e; install_secondary_slot /dev/sda B; }
+
+        It 'mounts the boot partition under the lock before anything is built or written'
+            write_image_to_device() { echo write >> "$SDIR/log"; echo deadbeef; }
+            When run install_sec_errexit
+            The status should be success
+            The line 1 of contents of file "$SDIR/log" should equal "mount_boot /dev/sda"
+            The line 2 of contents of file "$SDIR/log" should equal "build"
+            The contents of file "$BOOT_MNT/slots.meta" should include "SLOT_B_VERSION="
+            The stdout should be defined
+            The stderr should be defined
+        End
+
+        It 'drops the slot record before writing, so an interrupted write leaves no bootable record'
+            write_image_to_device() { die "killed mid-write"; }
+            When run install_sec_errexit
+            The status should be failure
+            The stderr should include "killed mid-write"
+            The contents of file "$BOOT_MNT/slots.meta" should not include "SLOT_B_VERSION="
+            The contents of file "$BOOT_MNT/slots.meta" should include "SLOT_B_VERIFIED=false"
+            The stdout should be defined
+        End
+    End
+
     Describe 'sed_inplace_checked()'
         setup() {
             F=$(mktemp)
