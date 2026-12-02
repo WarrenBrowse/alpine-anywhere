@@ -409,7 +409,6 @@ install_to_slot() {
     place_slot_kernel "$BOOT_MNT" "$target_slot" \
         "/tmp/boot-files/vmlinuz" "/tmp/boot-files/initramfs"
 
-    set_slot_meta "$target_slot" "VERSION" "$version"
     set_slot_meta "$target_slot" "INSTALLED" "$(date -Iseconds)"
     set_slot_meta "$target_slot" "BOOT_COUNT" "0"
     set_slot_meta "$target_slot" "VERIFIED" "false"
@@ -430,6 +429,9 @@ install_to_slot() {
         # install of this slot, so `switch` won't spuriously add aaverity=1.
         clear_slot_verity_meta "$target_slot"
     fi
+    # VERSION last: it is what makes the slot bootable to switch, rollback and
+    # the boot guard, so it goes on only over a complete record.
+    set_slot_meta "$target_slot" "VERSION" "$version"
 
     rm -f "$squashfs"
     rm -rf /tmp/boot-files

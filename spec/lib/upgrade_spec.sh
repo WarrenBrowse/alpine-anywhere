@@ -480,6 +480,25 @@ Describe 'upgrade.sh'
             The stdout should be defined
         End
 
+        It 'writes VERSION last, so a death on the verity keys leaves no versioned record'
+            BOOT_MNT="$IDIR/boot"
+            mkdir -p "$BOOT_MNT"
+            printf '/dev/sda1 %s ext4 rw 0 0\n' "$BOOT_MNT" >> "$AA_MOUNTS_FILE"
+            : > "$BOOT_MNT/slots.meta"
+            verity_enabled() { return 0; }
+            format_verity_slot() { echo "hash salt 100 200"; }
+            sha256_file() { echo deadbeef; }
+            place_slot_kernel() { :; }
+            verity_sig_for_hash() { echo sig; }
+            verity_assert_sig_or_die() { die "signature does not verify"; }
+            install_errexit() { set -e; install_to_slot A 3.20; }
+            When run install_errexit
+            The status should be failure
+            The stderr should include "signature does not verify"
+            The contents of file "$BOOT_MNT/slots.meta" should not include "SLOT_A_VERSION="
+            The stdout should be defined
+        End
+
         It 'drops the slot record before writing, so an interrupted write leaves no bootable record'
             # Killed between the device write and the new record, a persist
             # used to leave the previous image's record (VERIFIED=true) over a
