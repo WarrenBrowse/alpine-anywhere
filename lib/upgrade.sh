@@ -577,6 +577,13 @@ enforce_verify_deadline() {
         umount_boot
         return 0
     fi
+    # A halted boot guard flips no slot: a reboot would only boot this slot
+    # again, every deadline, for ever.
+    if [ "$(grep '^BOOT_HALTED=' "${BOOT_MNT}/slots.meta" 2>/dev/null | cut -d= -f2-)" = "1" ]; then
+        aa_log "verify-deadline: slot $current unverified but the boot guard is halted (BOOT_HALTED=1), not rebooting"
+        umount_boot
+        return 0
+    fi
     if [ "$(get_slot_meta "$other" VERIFIED)" != "true" ] \
         || [ -z "$(get_slot_meta "$other" VERSION)" ]; then
         aa_log "verify-deadline: slot $current unverified but slot $other is no verified image, keeping $current"

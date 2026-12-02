@@ -880,6 +880,14 @@ Describe 'upgrade.sh'
             The stderr should include "keeping"
         End
 
+        It 'does not reboot while the boot guard is halted, which would only boot the same slot again'
+            printf 'SLOT_A_VERSION=3.20\nSLOT_A_VERIFIED=true\nSLOT_B_VERSION=3.24\nSLOT_B_VERIFIED=false\nBOOT_HALTED=1\n' > "$BOOT_MNT/slots.meta"
+            When call enforce_verify_deadline
+            The status should be success
+            The path "$REBOOTED" should not be exist
+            The stderr should include "BOOT_HALTED"
+        End
+
         It 'is reachable as the verify-deadline slot action'
             When call parse_arguments verify-deadline
             The variable SLOT_ACTION should equal "verify-deadline"
