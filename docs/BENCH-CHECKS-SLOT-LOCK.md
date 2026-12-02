@@ -130,7 +130,96 @@ rollback, for instance), a persist ends
 is unchanged; the same with `deploy-exit.sh -f`, whose `-f` reaches `aa` as `-f`
 and only skips prompts.
 
+## 11. A persist through the node agent's own command
+
+Every step above persists through deploy-exit, which runs the freshly deployed
+alpine-anywhere. `warren-node-agent` runs the node's baked `aa` instead:
+`/usr/local/bin/aa upgrade` (`warren-node-agent/src/apply.rs`, `from_env`),
+with no stdin. Once both slots carry the new build (step 1):
+
+    node$ /usr/local/bin/aa upgrade </dev/null; echo "rc=$?"
+
+Expected with the agent's default command as it stands: it stops at the
+confirmation prompt (`Aborted by user`, rc 1), since it passes neither `--yes`
+nor `-f`; record that, it is warren-core's to fix. Then with the flag the agent
+would need:
+
+    node$ /usr/local/bin/aa upgrade --yes </dev/null; echo "rc=$?"
+
+Expected: the same outcome as a deploy-exit persist (`Boot slot switched to
+<X>`, rc 0), the lock taken (step 2's `aa status` waits behind it).
+
+## 12. A persist started right after a reboot, before `aa verify` has run
+
+A slot keeps `Verified: true` across reboots once verified, so this only bites
+a freshly persisted slot's first boot. Persist, reboot onto the new slot, and
+start the next persist before `aa status` shows it `Verified: true` (to widen
+the window, stop the exit right after boot: `s6-svc -d /run/service/warren-exit`;
+aa-verify waits for it).
+
+Expected: `Refusing to upgrade: the running slot <X> is not verified, and slot
+<Y> is its only fallback`, nothing written, the loader unchanged. Through the
+rollout tool: `PERSIST FAILED` naming that line. Record what the caller then
+does (it must wait for `Verified: true` and persist again, never pass
+`--replace-verified-fallback`). Start the exit again afterwards.
+
+## 13. The bounded wait, with a holder that outlasts it
+
+    node$ flock /run/aa/boot.lock sleep 150 &
+    node$ AA_BOOT_LOCK_WAIT=60 aa status; echo "rc=$?"
+    node$ AA_BOOT_LOCK_WAIT=60 aa switch <the running slot>; echo "rc=$?"
+
+Expected: both print the wait message `(..., up to 60 s)`, then
+`Gave up after 60 s waiting for /run/aa/boot.lock`, rc 1, and `aa status` once
+the holder ends shows nothing changed. With a new holder:
+
+    node$ flock /run/aa/boot.lock sleep 150 &
+    node$ AA_BOOT_LOCK_WAIT=60 aa verify-deadline; echo "rc=$?"
+
+Expected: it waits past 60 s, until the holder ends, then logs its
+`verify-deadline:` line in `aa.log` (on a verified slot, `nothing to do`): the
+deadline never gives up on the lock. `aa verify` behaves the same.
+
+## 14. A truncated slot, booted once
+
+Settles what the Alpine init does with a root that will not mount
+(`docs/BOOT.md`). Use a slot that is **not verified** (a freshly persisted one,
+not yet booted): a verified slot is never rolled back and would reboot for
+ever. Have the provider's console open (serial or VNC).
+
+    node$ aa status        # slot <X>: the boot slot, Verified: false
+    node$ dd if=/dev/zero of=<slot X partition> bs=1M seek=8 conv=fsync
+    node$ reboot
+
+Expected on the console: the kernel panics (`Attempted to kill init`) within
+seconds of `Mounting root`, reboots after 10 s, and the next boot comes back on
+the previous slot. `init-aa.log` on the boot partition: `count=1` then
+`count=2 ... ROLLBACK <X> -> <other>`. If instead the console sits at a shell
+or a hang, record it: the doc's reading is then wrong. Persist again to rebuild
+slot <X>.
+
+## 15. The build's processes do not hold the lock
+
+During a persist's build phase (`Installing packages`, `Creating squashfs`):
+
+    node$ for p in /proc/[0-9]*; do ls -l "$p/fd" 2>/dev/null | grep -q /run/aa/boot.lock && echo "$(cat "$p/comm") ${p#/proc/}"; done
+
+Expected: one line, the persist's own shell (`sh` or `alpine-anywhere`), no
+`apk`, `chroot` or `mksquashfs`. During `Writing image to slot` a `dd` line is
+expected as well: the slot write keeps the lock on purpose.
+
 ## Clean-up
 
 Each step leaves the node on a slot it booted. Reinstall the bench exit if any
 step ends otherwise, and record which step and its output.
+
+## Order per node
+
+1. The first persist onto this build goes through deploy-exit or the rollout
+   tool, never the node agent, and starts more than 600 s after the node's
+   last boot (past its verify deadline), with no other `aa` command running.
+2. Reboot onto the new slot; wait for `aa status` to show it `Verified: true`.
+3. A second persist rebuilds the other slot, so both slots carry the new `aa`.
+4. No node-agent release is staged on that node before step 3 is done.
+5. Bench nodes first; then one fleet node that can be reinstalled; then the
+   rest of the fleet.
