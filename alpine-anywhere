@@ -222,9 +222,13 @@ run_slot_action() {
     # on every exit path - normal return, die, or a `set -e` abort mid-action.
     install_boot_traps
     # The boot-time verify goes on unlocked rather than leave a healthy slot
-    # unverified; every other action refuses without the lock.
+    # unverified, bootcount when flock is unavailable; every other action
+    # refuses without the lock (AA_LOCK_MODE, lib/upgrade.sh).
     # shellcheck disable=SC2034  # read by acquire_boot_lock (lib/upgrade.sh)
-    [ "$SLOT_ACTION" = verify ] && AA_LOCK_MODE=verify
+    case "$SLOT_ACTION" in
+        verify)    AA_LOCK_MODE=verify ;;
+        bootcount) AA_LOCK_MODE=lenient ;;
+    esac
     case "$SLOT_ACTION" in
         status)    show_status ;;
         verify)    verify_current_slot ;;

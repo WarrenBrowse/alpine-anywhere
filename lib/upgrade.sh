@@ -26,9 +26,11 @@ BOOT_MNT="/mnt/aa-boot"
 # acquire_boot_lock), and the flock binary taking it (busybox applet on Alpine).
 AA_BOOT_LOCK="${AA_BOOT_LOCK:-/run/aa-boot.lock}"
 AA_FLOCK="${AA_FLOCK:-flock}"
-# How a command treats the lock: strict (default) refuses when it cannot be
-# taken; verify (the boot-time `aa verify` only) goes on unlocked, because a
-# slot that cannot verify is rolled back at its next boot.
+# How a command treats the lock: strict (default: upgrade, switch, rollback,
+# status, verify-deadline, install) refuses when the lock cannot be taken;
+# lenient (bootcount) goes on unlocked only when flock or the lock file is
+# unavailable; verify (the boot-time `aa verify`) also goes on when its wait
+# fails, because a slot left unverified is rolled back at its next boot.
 AA_LOCK_MODE="${AA_LOCK_MODE:-strict}"
 # A slot that boots into the OS but fails to reach the verified/healthy state
 # rolls back after this many unverified boots. 1 = give it a single retry then
@@ -118,18 +120,17 @@ boot_is_definitely_unmounted() {
 # slots.meta into the bare directory, and switch_slot died "No known
 # bootloader config". The lock is held on fd 9 until this process exits, so a
 # killed holder never leaves it stale. Without flock, or without a writable
-# lock file, proceed unlocked as before: the boot-time `aa verify` must never
-# be stopped by the lock itself.
+# lock file, only the lenient and verify modes proceed (see AA_LOCK_MODE).
 acquire_boot_lock() {
     [ "${AA_BOOT_LOCK_HELD:-}" = 1 ] && return 0
     if ! command -v "$AA_FLOCK" >/dev/null 2>&1; then
-        log_warn "flock not found: boot partition access is not serialised"
+        boot_lock_unavailable "flock not found"
         return 0
     fi
     # Probe in a subshell first: a failed redirection on `exec` (a special
     # built-in) makes a non-interactive shell exit.
     if ! ( exec 9>>"$AA_BOOT_LOCK" ) 2>/dev/null; then
-        log_warn "Cannot open ${AA_BOOT_LOCK}: boot partition access is not serialised"
+        boot_lock_unavailable "Cannot open ${AA_BOOT_LOCK}"
         return 0
     fi
     exec 9>>"$AA_BOOT_LOCK"
@@ -144,6 +145,14 @@ acquire_boot_lock() {
         fi
     fi
     AA_BOOT_LOCK_HELD=1
+}
+
+# The lock cannot be taken at all: strict mode refuses, the others go on.
+boot_lock_unavailable() {
+    if [ "$AA_LOCK_MODE" = strict ]; then
+        die "$1: refusing to touch the boot partition without its lock (${AA_BOOT_LOCK})"
+    fi
+    log_warn "$1: boot partition access is not serialised"
 }
 
 # Exit on INT and TERM, so the EXIT trap (umount_boot) is the only cleanup and

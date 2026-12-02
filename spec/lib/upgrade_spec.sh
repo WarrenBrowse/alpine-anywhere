@@ -129,9 +129,34 @@ Describe 'upgrade.sh'
 
         It 'proceeds unlocked when flock is missing, so the boot-time verify is never blocked'
             AA_FLOCK="$LK_DIR/no-such-flock"
+            AA_LOCK_MODE=verify
             When call mount_boot
             The stderr should include "not serialised"
             The contents of file "$LK_LOG" should include "mount /dev/sda1"
+        End
+
+        It 'lets bootcount proceed unlocked when flock is missing'
+            AA_FLOCK="$LK_DIR/no-such-flock"
+            AA_LOCK_MODE=lenient
+            When call mount_boot
+            The stderr should include "not serialised"
+            The contents of file "$LK_LOG" should include "mount /dev/sda1"
+        End
+
+        It 'refuses an upgrade, switch or rollback when flock is missing'
+            AA_FLOCK="$LK_DIR/no-such-flock"
+            When run mount_boot
+            The status should be failure
+            The stderr should include "refusing"
+            The contents of file "$LK_LOG" should not include "mount"
+        End
+
+        It 'refuses an upgrade, switch or rollback when the lock file cannot be opened'
+            AA_BOOT_LOCK="$LK_LOG/lock"
+            When run mount_boot
+            The status should be failure
+            The stderr should include "refusing"
+            The contents of file "$LK_LOG" should not include "mount"
         End
 
         It 'leaves alone a mount this process did not make (a die or a signal before mount_boot)'
