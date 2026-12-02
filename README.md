@@ -59,6 +59,10 @@ Run `alpine-anywhere --help` for the full option list.
   boot counter each boot; a healthy boot runs `aa verify`, which resets the
   counter. If the slot fails to verify, the second unverified boot
   (`MAX_BOOT_ATTEMPTS=1`, i.e. one retry) rolls back to the other slot.
+- Pointing the loader at a slot (`aa switch`, `aa rollback`, an upgrade, or the
+  boot guard's own rollback) resets that slot's boot counter, so boots that
+  failed before the switch do not roll it back at once; its verified flag is
+  kept, so an unverified slot still gets exactly one retry.
 - Rollback lives in the **initramfs**. A slot whose kernel/initramfs never
   executes (corrupt kernel, broken bootloader core) cannot self-roll-back; there
   is no bootloader-level try-counter. Validate a new build before wide rollout.

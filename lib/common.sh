@@ -623,7 +623,8 @@ A/B slot subcommands (run on an installed device; omit host to act locally):
   status                         Show active slot and per-slot metadata
   verify                         Mark the running slot as known-good (stops auto-rollback)
   rollback                       Switch back to the other slot and reboot
-  switch A|B [user@host]         Set the boot slot (reboot to activate)
+  switch A|B [user@host]         Set the boot slot (reboot to activate); the
+                                   slot starts a fresh boot count
   bootcount                      Bump the running slot's boot counter (boot-guard use)
   verify-deadline                Reboot the running slot into the boot guard's
                                    rollback if it is still unverified (run by

@@ -474,6 +474,46 @@ Describe 'upgrade.sh'
             The stderr should be defined
         End
 
+        It 'gives the target slot a fresh boot count and leaves it unverified'
+            # The boot guard rolls a slot back once its count passes
+            # MAX_BOOT_ATTEMPTS unverified. A count left by boots that failed
+            # before an operator switched back to the slot would roll it back
+            # on its very next boot (count 3 on a bench exit).
+            rm -f "$BOOT_MNT/config.txt" "$BOOT_MNT/cmdline.txt"
+            mkdir -p "$BOOT_MNT/extlinux"
+            echo 'DEFAULT alpine-A' > "$BOOT_MNT/extlinux/extlinux.conf"
+            printf 'SLOT_B_VERSION=3.20\nSLOT_B_VERIFIED=false\nSLOT_B_BOOT_COUNT=2\n' > "$BOOT_MNT/slots.meta"
+            When call switch_slot B
+            The contents of file "$BOOT_MNT/slots.meta" should include "SLOT_B_BOOT_COUNT=0"
+            The contents of file "$BOOT_MNT/slots.meta" should include "SLOT_B_VERIFIED=false"
+            The stderr should be defined
+        End
+
+        It 'lets the boot guard give a slot switched to after failed boots its retry, not a rollback'
+            rm -f "$BOOT_MNT/config.txt" "$BOOT_MNT/cmdline.txt"
+            mkdir -p "$BOOT_MNT/extlinux"
+            echo 'DEFAULT alpine-A' > "$BOOT_MNT/extlinux/extlinux.conf"
+            printf 'SLOT_A_VERSION=3.20\nSLOT_A_VERIFIED=true\nSLOT_A_BOOT_COUNT=0\nSLOT_B_VERSION=3.20\nSLOT_B_VERIFIED=false\nSLOT_B_BOOT_COUNT=2\n' \
+                > "$BOOT_MNT/slots.meta"
+            switch_then_boot_b() {
+                switch_slot B 2>/dev/null
+                # The real boot guard, on slot B's next boot, with the
+                # system-mutating applets stubbed.
+                GB="${BOOT_MNT}.bin"
+                mkdir -p "$GB"
+                for b in mount umount sync modprobe; do printf '#!/bin/sh\n' > "$GB/$b"; chmod +x "$GB/$b"; done
+                printf '#!/bin/sh\necho fired >> "%s"\n' "${BOOT_MNT}.reboot" > "$GB/reboot"; chmod +x "$GB/reboot"
+                PATH="$GB:$PATH" AA_BOOT_DIR="$BOOT_MNT" sh lib/initramfs/init.aa /dev/sda3 ""
+            }
+            When run switch_then_boot_b
+            The status should be success
+            The path "${BOOT_MNT}.reboot" should not be exist
+            The contents of file "$BOOT_MNT/slots.meta" should include "SLOT_B_BOOT_COUNT=1"
+            The contents of file "$BOOT_MNT/extlinux/extlinux.conf" should include "DEFAULT alpine-B"
+            The stdout should be defined
+            The stderr should be defined
+        End
+
         It 'dies when no bootloader config exists at all'
             rm -f "$BOOT_MNT/config.txt" "$BOOT_MNT/cmdline.txt"
             When run switch_slot B

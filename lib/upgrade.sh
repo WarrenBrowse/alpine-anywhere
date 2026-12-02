@@ -363,6 +363,14 @@ switch_slot() {
 
     log_step "Switching boot to slot $new_slot..."
 
+    # A fresh boot count for the slot the loader is about to point at, as the
+    # boot guard gives its own rollback target (init.aa). A count left by boots
+    # that failed before this switch would otherwise roll the slot back on its
+    # very next boot; VERIFIED stays as it is, so an unverified slot still gets
+    # exactly one retry. Written before the loader edit: a crash in between
+    # leaves a reset count on a slot nothing boots.
+    set_slot_meta "$new_slot" "BOOT_COUNT" "0"
+
     # Per-slot verity: enable aaverity=1 iff THIS slot was built with dm-verity
     # (its slots.meta carries a ROOT_HASH). This is detected from the on-disk
     # metadata, not a build-time flag, so `switch` does the right thing for a
