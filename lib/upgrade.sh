@@ -228,6 +228,13 @@ set_slot_meta() {
         | atomic_write "$meta"
 }
 
+# Remove one key of a slot from slots.meta (atomic rewrite, like set_slot_meta).
+unset_slot_meta() {
+    local meta="${BOOT_MNT}/slots.meta"
+    [ -f "$meta" ] || return 0
+    { grep -v "^SLOT_${1}_${2}=" "$meta" || true; } | atomic_write "$meta"
+}
+
 # Remove all dm-verity metadata for a slot (used when (re)installing a
 # non-verity image where a previous verity install left stale keys behind).
 clear_slot_verity_meta() {
@@ -298,6 +305,15 @@ install_to_slot() {
     # The build runs for minutes: check the boot partition is still the one
     # mounted before the slot and its record diverge.
     assert_boot_mounted
+
+    # Drop the slot's record before its device is overwritten: until the new
+    # record is written below, the slot holds no image anything may boot. An
+    # interrupted write (killed persist, power loss) otherwise leaves the
+    # previous image's record, VERIFIED=true included, over a half-written
+    # partition, which the boot guard's rollback or `aa switch` would boot
+    # with no rollback left. With no VERSION both refuse it.
+    set_slot_meta "$target_slot" "VERIFIED" "false"
+    unset_slot_meta "$target_slot" "VERSION"
 
     log_step "Writing image to slot $target_slot ($slot_dev)..."
     local slot_sha slot_vmeta=""

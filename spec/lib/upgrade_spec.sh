@@ -349,6 +349,28 @@ Describe 'upgrade.sh'
             The stderr should include "not mounted"
             The path "$IDIR/written" should not be exist
         End
+
+        It 'drops the slot record before writing, so an interrupted write leaves no bootable record'
+            # Killed between the device write and the new record, a persist
+            # used to leave the previous image's record (VERIFIED=true) over a
+            # half-written partition: the boot guard's rollback or an `aa
+            # switch` would boot it, and a verified slot is never rolled back.
+            BOOT_MNT="$IDIR/boot"
+            mkdir -p "$BOOT_MNT"
+            printf '/dev/sda1 %s ext4 rw 0 0\n' "$BOOT_MNT" >> "$AA_MOUNTS_FILE"
+            printf 'SLOT_A_VERSION=old\nSLOT_A_VERIFIED=true\nSLOT_A_BOOT_COUNT=0\nSLOT_B_VERSION=3.20\n' > "$BOOT_MNT/slots.meta"
+            verity_enabled() { return 1; }
+            write_image_to_device() { die "write interrupted"; }
+            # errexit as in the real script (common.sh sets -eu), so the death
+            # inside the command substitution stops install_to_slot there.
+            install_errexit() { set -e; install_to_slot "$@"; }
+            When run install_errexit A 3.20
+            The status should be failure
+            The stderr should include "write interrupted"
+            The contents of file "$BOOT_MNT/slots.meta" should not include "SLOT_A_VERSION="
+            The contents of file "$BOOT_MNT/slots.meta" should include "SLOT_A_VERIFIED=false"
+            The contents of file "$BOOT_MNT/slots.meta" should include "SLOT_B_VERSION=3.20"
+        End
     End
 
     Describe 'sed_inplace_checked()'
