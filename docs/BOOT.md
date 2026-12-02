@@ -52,13 +52,35 @@ other slot, then points them at it: an upgrade interrupted at any point (killed,
 power lost) leaves the loader on the running slot, never on a half-written
 slot or a half-copied `vmlinuz-<slot>` the boot guard could not reach.
 
-`init.aa` runs in the initramfs **before** the root mount, so it counts a boot
-whose root then fails to mount: the slot kernel options carry `panic=10`, the
-Alpine init then exits instead of opening its recovery shell, the kernel
-reboots, and the second unverified boot rolls back. A kernel or initramfs that
-the firmware loader cannot load never reaches `init.aa`; there is no fallback
-entry in either loader, which is why the loader must never point at a slot being
-written.
+`init.aa` runs in the initramfs **before** the root mount (the patch anchors it
+on the `mkdir -p /media/root-ro` line, `lib/install.sh` `wrap_boot_initramfs`),
+so it counts a boot whose root then fails to mount. What the Alpine init does
+next, read in mkinitfs 3.14.1-r0 (the version the Alpine 3.24 image build
+installs), `/usr/share/mkinitfs/initramfs-init`, sha256
+`c82ca6234998699e10920b2b4270743a3a8333f0cfe34386e74da4892f30424b`:
+
+- `panic` is one of the options it parses (`myopts`, line 591; the loop at
+  lines 611-632 sets `KOPT_panic=10` from the slot's `panic=10`).
+- `recovery_shell` (lines 37-45) exits when `KOPT_panic` is set, instead of
+  starting `/bin/busybox sh`. The init is PID 1, so the exit panics the kernel,
+  which reboots after 10 s. With or without a console, no shell waits.
+- With `overlaytmpfs=yes` (lines 834-849) the squashfs mount (line 841) is not
+  checked by itself: `eend $?` (line 860) judges the overlay mount, which
+  succeeds over the empty mount point. The init then runs
+  `exec switch_root ... /sbin/init` (line 889); with no `/sbin/init` in the new
+  root, busybox `switch_root` cannot exec it and exits, which ends PID 1 too.
+  If the overlay mount fails instead, `eend` calls `recovery_shell`, which
+  exits as above.
+
+So a slot whose squashfs does not mount reboots after 10 s, and its second
+unverified boot rolls back. Two cases are not shown by this reading: a
+squashfs that mounts but is damaged further in (userspace may hang with PID 1
+alive; the verify deadline then reboots it only if its own service runs), and
+busybox `switch_root` exiting on a failed exec is read from its source, not
+watched on a machine (the bench check "a truncated slot booted once" settles
+both). A kernel or initramfs that the firmware loader cannot load never reaches
+`init.aa`; there is no fallback entry in either loader, which is why the loader
+must never point at a slot being written.
 
 Every `aa` command reaches the boot partition through `mount_boot`, under the
 lock `/run/aa/boot.lock` (README, "The boot partition lock"), so two commands
