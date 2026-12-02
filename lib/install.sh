@@ -2393,7 +2393,7 @@ slot_to_partnum() {
 
 # Kernel cmdline shared by both slots (root= is appended per-slot).
 # The A/B boot-guard is /sbin/init.aa, invoked by the (patched) Alpine initramfs
-# init right BEFORE switch_root - i.e. in the initramfs once modules are loaded,
+# init before the root mount (see wrap_boot_initramfs) - i.e. once modules are loaded,
 # busybox is ready and the disk is accessible, but before handing off to the
 # real init. The guard must run here, not via kernel init=/rdinit= (those hand
 # off too late or to a too-bare environment to run the boot-counter reliably).

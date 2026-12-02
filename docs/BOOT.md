@@ -47,6 +47,23 @@ boot partition in the same step:
 | `aa switch` / upgrade (`switch_slot`) | rewrites `DEFAULT` | rewrites `grub_aa_default.cfg` |
 | auto-rollback (`init.aa`, in the initramfs) | rewrites `DEFAULT` | rewrites `grub_aa_default.cfg` |
 
+An upgrade first points both back at the slot that is running, then writes the
+other slot, then points them at it: an upgrade interrupted at any point (killed,
+power lost) leaves the loader on the running slot, never on a half-written
+slot or a half-copied `vmlinuz-<slot>` the boot guard could not reach.
+
+`init.aa` runs in the initramfs **before** the root mount, so it counts a boot
+whose root then fails to mount: the slot kernel options carry `panic=10`, the
+Alpine init then exits instead of opening its recovery shell, the kernel
+reboots, and the second unverified boot rolls back. A kernel or initramfs that
+the firmware loader cannot load never reaches `init.aa`; there is no fallback
+entry in either loader, which is why the loader must never point at a slot being
+written.
+
+Every `aa` command reaches the boot partition through `mount_boot`, under the
+lock `/run/aa/boot.lock` (README, "The boot partition lock"), so two commands
+never share `/mnt/aa-boot`.
+
 All three write to the boot partition that `init.aa` already mounts, so there is
 no second mount and no extra state to keep in sync. A box with no ESP (BIOS-only)
 simply has no `grub/` directory, and the GRUB writes are skipped. Conversely, a

@@ -63,9 +63,43 @@ Run `alpine-anywhere --help` for the full option list.
   boot guard's own rollback) resets that slot's boot counter, so boots that
   failed before the switch do not roll it back at once; its verified flag is
   kept, so an unverified slot still gets exactly one retry.
+- `aa switch` to the running slot while it is unverified re-arms its retry the
+  same way: its counter restarts at 0.
 - Rollback lives in the **initramfs**. A slot whose kernel/initramfs never
   executes (corrupt kernel, broken bootloader core) cannot self-roll-back; there
   is no bootloader-level try-counter. Validate a new build before wide rollout.
+- An upgrade puts the loader back on the running slot before it writes the
+  other one, then points it at the new slot once written, so an interrupted
+  upgrade boots what was running. The slot being written loses its record
+  first: after an interrupted upgrade `aa status` shows it `(empty)`, it is no
+  rollback target, and `aa switch` to it is refused until the next upgrade
+  rewrites it.
+- An upgrade refuses to start while the running slot is unverified (its target
+  is the only fallback); wait for `aa status` to show the slot verified, or pass
+  `--force`.
+
+### The boot partition lock
+
+Every `aa` command that mounts the boot partition takes an exclusive `flock` on
+`/run/aa/boot.lock` (a root-only 0700 directory, in RAM, so it never outlives a
+boot) and holds it until it exits. A second command waits and prints
+`Waiting for another aa command to release the boot partition (/run/aa/boot.lock, up to 1800 s)...`;
+after 1800 s (`AA_BOOT_LOCK_WAIT`) it gives up with
+`Gave up after 1800 s waiting for /run/aa/boot.lock` and changes nothing. The
+boot-time `aa verify` waits without a bound. Ctrl-C or TERM on a waiting
+command exits it without touching the mount the holder uses.
+
+Without `flock`, or when the lock file cannot be opened, `upgrade`, `switch`,
+`rollback`, `status` and `verify-deadline` refuse; only `verify` and
+`bootcount` go on unlocked.
+
+A node runs the `aa` baked into its slots, not the copy an upgrade brings. Until
+both of its slots carry a build with the lock, its own `aa` commands (the boot
+time verify, the verify deadline, an operator's `aa status`) take no lock and
+can still unmount the boot partition under an upgrade; the upgrade then stops
+with the target `(empty)` and the loader on the running slot, and has to be run
+again. Until then, persist only more than 600 s after a boot (past the verify
+deadline) and never beside another `aa` command.
 
 ### Build hooks (`--custom-script` / `--custom-files`)
 

@@ -1,6 +1,7 @@
 #!/bin/sh
-# A/B boot-guard: invoked by the patched Alpine init right before switch_root,
-# as:  init.aa "$KOPT_root" "$sysroot"
+# A/B boot-guard: invoked by the patched Alpine init before it mounts the root
+# (right before switch_root only on an init with no recognisable root mount,
+# see wrap_boot_initramfs), as:  init.aa "$KOPT_root" "$sysroot"
 #
 # By this point the init has moved /proc,/sys,/dev into $sysroot, so we must NOT
 # rely on /proc/cmdline or /dev/* being at their usual paths. Best-effort: this
