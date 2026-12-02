@@ -843,6 +843,47 @@ Describe 'upgrade.sh'
         End
     End
 
+    Describe 'run_upgrade() from an unverified slot'
+        # The target is the only verified fallback: overwriting it from a slot
+        # that never verified leaves the node nothing to roll back to.
+        setup_uv() {
+            get_boot_disk() { echo /dev/sda; }
+            get_part_dev() { echo "/dev/sda$2"; }
+            get_current_slot() { echo A; }
+            mount_boot() { :; }
+            umount_boot() { :; }
+            assert_build_inputs_known() { :; }
+            install_to_slot() { echo "wrote $1" >> "${BOOT_MNT}.log"; }
+            switch_slot() { echo "switch $*" >> "${BOOT_MNT}.log"; }
+            BOOT_MNT=$(mktemp -d)
+            printf 'SLOT_A_VERSION=3.24\nSLOT_A_VERIFIED=false\nSLOT_A_BOOT_COUNT=1\nSLOT_B_VERSION=3.24\nSLOT_B_VERIFIED=true\n' \
+                > "$BOOT_MNT/slots.meta"
+            : > "${BOOT_MNT}.log"
+            DRY_RUN=false
+        }
+        cleanup_uv() { rm -rf "$BOOT_MNT" "${BOOT_MNT}.log"; DRY_RUN=true FORCE=true; }
+        Before 'setup_uv'
+        After 'cleanup_uv'
+
+        It 'refuses, leaving the verified slot as it is'
+            FORCE=false ASSUME_YES=true
+            When run run_upgrade 3.24
+            The status should be failure
+            The stderr should include "not verified"
+            The contents of file "${BOOT_MNT}.log" should not include "wrote"
+            The stdout should be defined
+        End
+
+        It 'goes on with --force'
+            FORCE=true
+            When run run_upgrade 3.24
+            The status should be success
+            The stderr should include "not verified"
+            The contents of file "${BOOT_MNT}.log" should include "wrote B"
+            The stdout should be defined
+        End
+    End
+
     Describe 'Upgrade constants'
         It 'defines max boot attempts'
             The variable MAX_BOOT_ATTEMPTS should equal 1

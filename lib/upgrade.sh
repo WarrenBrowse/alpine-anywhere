@@ -607,6 +607,17 @@ run_upgrade() {
 
     assert_build_inputs_known
 
+    # The target slot is the node's only fallback. Overwriting it from a slot
+    # that never verified leaves nothing verified to roll back to, and the
+    # verify deadline then has no slot to reboot into. A persist right after a
+    # boot waits for `aa status` to show the running slot verified.
+    if [ "$(get_slot_meta "$current" VERIFIED)" != "true" ]; then
+        if [ "$FORCE" != "true" ]; then
+            die "Refusing to upgrade: the running slot $current is not verified, and slot $target is its only fallback. Wait for 'aa status' to show slot $current verified (aa verify runs once the slot is healthy), or pass --force to overwrite the fallback anyway."
+        fi
+        log_warn "Running slot $current is not verified: --force overwrites slot $target, its only fallback"
+    fi
+
     if [ "$DRY_RUN" = "true" ]; then
         log_info "[DRY-RUN] Would build $version into slot $target and switch to it"
         umount_boot
