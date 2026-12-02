@@ -226,6 +226,77 @@ Describe 'upgrade.sh'
         End
     End
 
+    Describe 'boot partition lock, with a real flock'
+        # The stubs above prove the call order only. These take the real lock
+        # (util-linux flock on the CI runner, busybox flock on a node).
+        no_flock() { ! command -v flock >/dev/null 2>&1; }
+        Skip if "flock is not installed" no_flock
+
+        setup_real() {
+            RL_DIR=$(mktemp -d)
+            RL_LOG="$RL_DIR/log"
+            : > "$RL_LOG"
+            AA_BOOT_LOCK="$RL_DIR/run/aa/boot.lock"
+            mkdir -p "$RL_DIR/run/aa"
+            BOOT_MNT="$RL_DIR/mnt"
+            # The holder's live mount of the boot partition.
+            printf '/dev/sda1 %s ext4 rw 0 0\n' "$BOOT_MNT" > "$RL_DIR/mounts"
+            # A waiter in its own shell, as `aa status` would be on a node.
+            cat > "$RL_DIR/waiter.sh" <<EOS
+. lib/common.sh; . lib/install.sh; . lib/upgrade.sh
+AA_BOOT_LOCK="$AA_BOOT_LOCK" BOOT_MNT="$BOOT_MNT" AA_MOUNTS_FILE="$RL_DIR/mounts" AA_FLOCK=flock AA_BOOT_LOCK_WAIT=20
+get_boot_disk() { echo /dev/sda; }
+get_part_dev() { echo "/dev/sda\$2"; }
+mount() { echo "mount \$*" >> "$RL_LOG"; }
+umount() { echo "umount \$*" >> "$RL_LOG"; : > "\$AA_MOUNTS_FILE"; }
+install_boot_traps
+mount_boot
+EOS
+        }
+        cleanup_real() { rm -rf "$RL_DIR"; }
+        Before 'setup_real'
+        After 'cleanup_real'
+
+        # hold SECONDS: take the lock, log held/released around a sleep.
+        hold() {
+            flock "$AA_BOOT_LOCK" sh -c "echo held >> '$RL_LOG'; sleep $1; echo released >> '$RL_LOG'" &
+            HOLDER=$!
+            n=0; until grep -q held "$RL_LOG" || [ "$n" -ge 50 ]; do sleep 0.1; n=$((n + 1)); done
+        }
+
+        It 'waits for the holder to release before it unmounts anything'
+            contend() {
+                hold 2
+                sh "$RL_DIR/waiter.sh" 2>/dev/null
+                wait "$HOLDER"
+                cat "$RL_LOG"
+            }
+            When call contend
+            The line 1 of output should equal "held"
+            The line 2 of output should equal "released"
+            The line 3 of output should start with "umount"
+        End
+
+        It 'leaves the holder mount alone when its wait is interrupted'
+            interrupt() {
+                hold 3
+                sh "$RL_DIR/waiter.sh" 2>"$RL_DIR/err" &
+                w=$!
+                n=0; until grep -q Waiting "$RL_DIR/err" || [ "$n" -ge 50 ]; do sleep 0.1; n=$((n + 1)); done
+                kill -TERM "$w"
+                rc=0; wait "$w" || rc=$?
+                wait "$HOLDER"
+                echo "rc=$rc"
+                cat "$RL_LOG"
+            }
+            When call interrupt
+            The line 1 of output should equal "rc=143"
+            The output should not include "umount"
+            The output should not include "mount /dev/sda1"
+            The output should include "released"
+        End
+    End
+
     Describe 'strip_partition()'
         It 'strips a plain sdX partition'
             When call strip_partition "/dev/sda3"
@@ -752,6 +823,33 @@ Describe 'upgrade.sh'
             The path "${BOOT_MNT}.reboot" should not be exist
             The contents of file "$BOOT_MNT/slots.meta" should include "SLOT_B_BOOT_COUNT=1"
             The contents of file "$BOOT_MNT/extlinux/extlinux.conf" should include "DEFAULT alpine-B"
+            The stdout should be defined
+            The stderr should be defined
+        End
+
+        It 'rolls that slot back on its second unverified boot: exactly one retry'
+            rm -f "$BOOT_MNT/config.txt" "$BOOT_MNT/cmdline.txt"
+            mkdir -p "$BOOT_MNT/extlinux"
+            echo 'DEFAULT alpine-A' > "$BOOT_MNT/extlinux/extlinux.conf"
+            printf 'SLOT_A_VERSION=3.20\nSLOT_A_VERIFIED=true\nSLOT_A_BOOT_COUNT=0\nSLOT_B_VERSION=3.20\nSLOT_B_VERIFIED=false\nSLOT_B_BOOT_COUNT=2\n' \
+                > "$BOOT_MNT/slots.meta"
+            switch_then_boot_b_twice() {
+                switch_slot B 2>/dev/null
+                GB="${BOOT_MNT}.bin"
+                mkdir -p "$GB"
+                for b in mount umount sync modprobe; do printf '#!/bin/sh\n' > "$GB/$b"; chmod +x "$GB/$b"; done
+                printf '#!/bin/sh\necho fired >> "%s"\n' "${BOOT_MNT}.reboot" > "$GB/reboot"; chmod +x "$GB/reboot"
+                PATH="$GB:$PATH" AA_BOOT_DIR="$BOOT_MNT" sh lib/initramfs/init.aa /dev/sda3 ""
+                [ -e "${BOOT_MNT}.reboot" ] && { echo "rolled back on the first boot"; return 1; }
+                # B never verified: its second boot.
+                PATH="$GB:$PATH" AA_BOOT_DIR="$BOOT_MNT" sh lib/initramfs/init.aa /dev/sda3 ""
+            }
+            When run switch_then_boot_b_twice
+            The status should be success
+            The path "${BOOT_MNT}.reboot" should be exist
+            The contents of file "$BOOT_MNT/slots.meta" should include "SLOT_B_BOOT_COUNT=2"
+            The contents of file "$BOOT_MNT/extlinux/extlinux.conf" should include "DEFAULT alpine-A"
+            The contents of file "$BOOT_MNT/current_slot" should include "A"
             The stdout should be defined
             The stderr should be defined
         End
