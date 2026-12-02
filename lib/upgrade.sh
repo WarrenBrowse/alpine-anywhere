@@ -124,8 +124,9 @@ boot_is_definitely_unmounted() {
 # the verify-deadline timer fired during a persist, its mount_boot unmounted
 # the upgrade's boot partition, the upgrade then wrote the new kernel and
 # slots.meta into the bare directory, and switch_slot died "No known
-# bootloader config". The lock is held on fd 9 until this process exits, so a
-# killed holder never leaves it stale. Without flock, or without a writable
+# bootloader config". The lock is held on fd 9 until this process exits and
+# every child that inherited fd 9 has ended (the build runs without it, see
+# install_to_slot), so a killed holder leaves no stale lock behind. Without flock, or without a writable
 # lock file, only the lenient and verify modes proceed (see AA_LOCK_MODE).
 acquire_boot_lock() {
     [ "${AA_BOOT_LOCK_HELD:-}" = 1 ] && return 0
@@ -352,7 +353,12 @@ install_to_slot() {
     # generate_system_squashfs writes the image and stashes the matching
     # kernel/initramfs under /tmp/boot-files (applies all customization hooks).
     local squashfs="/tmp/system-${target_slot}.squashfs"
-    generate_system_squashfs "$squashfs"
+    # 9>&-: the build's children (apk, chroot, mksquashfs) run for minutes and
+    # must not inherit the lock fd, or a killed holder's build would keep the
+    # lock. The shell keeps it through a close-on-exec copy. The slot write
+    # below keeps fd 9 on purpose: while a dd outlives a killed holder, the
+    # slot it writes is still in use and the lock must say so.
+    generate_system_squashfs "$squashfs" 9>&-
 
     # The build runs for minutes: check the boot partition is still the one
     # mounted before the slot and its record diverge.

@@ -441,6 +441,27 @@ Describe 'upgrade.sh'
             The path "$IDIR/written" should not be exist
         End
 
+        It 'keeps the lock fd away from the build, and on the slot write'
+            # A child holding fd 9 holds the lock: the multi-minute build (apk,
+            # chroot, mksquashfs) must not keep it past a killed holder. dd
+            # keeps it: until dd ends, the slot it writes is still in use.
+            BOOT_MNT="$IDIR/boot"
+            mkdir -p "$BOOT_MNT"
+            printf '/dev/sda1 %s ext4 rw 0 0\n' "$BOOT_MNT" >> "$AA_MOUNTS_FILE"
+            verity_enabled() { return 1; }
+            place_slot_kernel() { :; }
+            fd9() { if { true >&9; } 2>/dev/null; then echo "$1 open"; else echo "$1 closed"; fi >> "$IDIR/fd9"; }
+            generate_system_squashfs() { fd9 build; }
+            write_image_to_device() { fd9 write; echo deadbeef; }
+            install_holding_lock() { set -e; exec 9>"$IDIR/lock"; install_to_slot A 3.20; }
+            When run install_holding_lock
+            The status should be success
+            The line 1 of contents of file "$IDIR/fd9" should equal "build closed"
+            The line 2 of contents of file "$IDIR/fd9" should equal "write open"
+            The stdout should be defined
+            The stderr should be defined
+        End
+
         It 'drops the slot record before writing, so an interrupted write leaves no bootable record'
             # Killed between the device write and the new record, a persist
             # used to leave the previous image's record (VERIFIED=true) over a
