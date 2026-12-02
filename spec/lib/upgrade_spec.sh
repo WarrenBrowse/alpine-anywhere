@@ -133,6 +133,43 @@ Describe 'upgrade.sh'
             The stderr should include "not serialised"
             The contents of file "$LK_LOG" should include "mount /dev/sda1"
         End
+
+        It 'leaves alone a mount this process did not make (a die or a signal before mount_boot)'
+            # The exit trap runs umount_boot on every path, including a die
+            # before mount_boot (`aa switch Z`) or a signal while waiting: the
+            # mount there is the lock holder's, not ours.
+            When call umount_boot
+            The contents of file "$LK_LOG" should not include "umount"
+        End
+
+        It 'gives up, untouched, when the wait for the lock fails'
+            printf '#!/bin/sh\nexit 1\n' > "$AA_FLOCK"
+            When run mount_boot
+            The status should be failure
+            The stderr should include "lock"
+            The contents of file "$LK_LOG" should not include "umount"
+            The contents of file "$LK_LOG" should not include "mount /dev/sda1"
+        End
+
+        It 'lets the boot-time verify go on when its wait fails'
+            printf '#!/bin/sh\nexit 1\n' > "$AA_FLOCK"
+            AA_LOCK_MODE=verify
+            When run mount_boot
+            The status should be success
+            The stderr should include "not serialised"
+            The contents of file "$LK_LOG" should include "mount /dev/sda1"
+        End
+
+        It 'turns TERM into an exit, so the exit trap is the only cleanup'
+            # A command waiting for the lock gets no further than its trap.
+            term_self() {
+                sh -c '. lib/common.sh; . lib/install.sh; . lib/upgrade.sh
+                    install_boot_traps; kill -TERM $$; echo survived'
+            }
+            When run term_self
+            The status should equal 143
+            The output should not include "survived"
+        End
     End
 
     Describe 'strip_partition()'

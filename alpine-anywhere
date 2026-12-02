@@ -220,7 +220,11 @@ run_slot_action() {
     # never LEFT mounted on the running system (the user must never see
     # /dev/sdX1 lingering on /mnt/aa-boot post-boot): an EXIT trap unmounts it
     # on every exit path - normal return, die, or a `set -e` abort mid-action.
-    trap 'umount_boot 2>/dev/null || true' EXIT INT TERM
+    install_boot_traps
+    # The boot-time verify goes on unlocked rather than leave a healthy slot
+    # unverified; every other action refuses without the lock.
+    # shellcheck disable=SC2034  # read by acquire_boot_lock (lib/upgrade.sh)
+    [ "$SLOT_ACTION" = verify ] && AA_LOCK_MODE=verify
     case "$SLOT_ACTION" in
         status)    show_status ;;
         verify)    verify_current_slot ;;

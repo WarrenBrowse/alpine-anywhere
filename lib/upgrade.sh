@@ -26,6 +26,10 @@ BOOT_MNT="/mnt/aa-boot"
 # acquire_boot_lock), and the flock binary taking it (busybox applet on Alpine).
 AA_BOOT_LOCK="${AA_BOOT_LOCK:-/run/aa-boot.lock}"
 AA_FLOCK="${AA_FLOCK:-flock}"
+# How a command treats the lock: strict (default) refuses when it cannot be
+# taken; verify (the boot-time `aa verify` only) goes on unlocked, because a
+# slot that cannot verify is rolled back at its next boot.
+AA_LOCK_MODE="${AA_LOCK_MODE:-strict}"
 # A slot that boots into the OS but fails to reach the verified/healthy state
 # rolls back after this many unverified boots. 1 = give it a single retry then
 # roll back (a healthy slot self-verifies on its first boot, count 0->1->reset).
@@ -132,11 +136,22 @@ acquire_boot_lock() {
     if ! "$AA_FLOCK" -n 9; then
         log_info "Waiting for another aa command to release the boot partition (${AA_BOOT_LOCK})..."
         if ! "$AA_FLOCK" 9; then
-            log_warn "Could not lock ${AA_BOOT_LOCK}: boot partition access is not serialised"
-            return 0
+            if [ "$AA_LOCK_MODE" = verify ]; then
+                log_warn "Could not lock ${AA_BOOT_LOCK}: boot partition access is not serialised"
+                return 0
+            fi
+            die "Could not lock ${AA_BOOT_LOCK}: nothing was changed on the boot partition"
         fi
     fi
     AA_BOOT_LOCK_HELD=1
+}
+
+# Exit on INT and TERM, so the EXIT trap (umount_boot) is the only cleanup and
+# runs once; a signal must never let a waiting command carry on.
+install_boot_traps() {
+    trap 'umount_boot 2>/dev/null || true' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 }
 
 # Refuse to write boot state when $BOOT_MNT is not the mounted boot partition:
@@ -169,11 +184,17 @@ mount_boot() {
     if ! boot_is_mounted; then
         mount "$part1" "$BOOT_MNT" || die "Cannot mount boot partition $part1"
     fi
+    AA_BOOT_MOUNTED_HERE=1
 }
 
+# Unmount only a mount this process made: the EXIT trap also fires on a die
+# before mount_boot or on a signal while waiting for the lock, and the mount
+# then on $BOOT_MNT belongs to the command holding the lock.
 umount_boot() {
+    [ "${AA_BOOT_MOUNTED_HERE:-}" = 1 ] || return 0
     sync
     if boot_is_mounted; then umount "$BOOT_MNT" || true; fi
+    AA_BOOT_MOUNTED_HERE=""
 }
 
 # =============================================================================
