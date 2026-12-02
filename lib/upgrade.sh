@@ -192,11 +192,11 @@ boot_mount_source() {
 }
 
 # Refuse to write boot state unless $BOOT_MNT holds the boot partition itself
-# (EXPECTED_DEV, default partition 1 of the boot disk): a bare directory there
-# takes every write and boots nothing, and so does another device.
+# (the one mount_boot mounted, default partition 1 of the boot disk): a bare
+# directory there takes every write and boots nothing, and so does another
+# device.
 assert_boot_mounted() {
-    local want="${1:-}" got
-    [ -n "$want" ] || want="${AA_BOOT_PART:-}"
+    local want="${AA_BOOT_PART:-}" got
     [ -n "$want" ] || want=$(get_part_dev "$(get_boot_disk)" 1)
     got=$(boot_mount_source)
     [ -n "$got" ] || die "The boot partition is not mounted on ${BOOT_MNT} any more (unmounted by another command?): stopping before writing boot state. Retry once no other aa command runs."
@@ -211,6 +211,7 @@ assert_boot_mounted() {
 
 # Mount the boot partition (partition 1 of DISK, default the running system's
 # boot disk) at $BOOT_MNT, under the boot partition lock.
+# shellcheck disable=SC2120  # install_secondary_slot (lib/install.sh) passes DISK
 mount_boot() {
     local disk="${1:-}" part1
     acquire_boot_lock
