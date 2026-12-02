@@ -61,8 +61,11 @@ Describe 'upgrade.sh'
             MOUNTED=""
             mount() { MOUNTED="$*"; }
             umount() { :; }
+            # The lock has its own examples below; taking it here would put
+            # fd 9 in the spec runner (these examples need `call`).
+            AA_BOOT_LOCK_HELD=1
         }
-        cleanup_mb() { rm -rf "$MB_DIR"; unset AA_MOUNTS_FILE; }
+        cleanup_mb() { rm -rf "$MB_DIR"; unset AA_MOUNTS_FILE AA_BOOT_LOCK_HELD; }
         Before 'setup_mb'
         After 'cleanup_mb'
 
@@ -80,6 +83,55 @@ Describe 'upgrade.sh'
             When call mount_boot
             The variable MOUNTED should include "/dev/sda1"
             The path "$BOOT_MNT/slots.meta" should be exist
+        End
+    End
+
+    Describe 'mount_boot() boot partition lock'
+        # Every aa command shares $BOOT_MNT, and mount_boot unmounts whatever is
+        # mounted there. On a bench exit the verify-deadline timer fired during
+        # a persist: its mount_boot unmounted the upgrade's boot partition, the
+        # upgrade wrote its kernel and slots.meta into the bare directory, and
+        # switch_slot died "No known bootloader config". The lock serialises
+        # them: a second command waits instead of unmounting.
+        setup_lock() {
+            get_boot_disk() { echo /dev/sda; }
+            get_part_dev() { echo "/dev/sda$2"; }
+            LK_DIR=$(mktemp -d)
+            BOOT_MNT="$LK_DIR/mnt"
+            AA_BOOT_LOCK="$LK_DIR/lock"
+            LK_LOG="$LK_DIR/calls"
+            : > "$LK_LOG"
+            export AA_MOUNTS_FILE="$LK_DIR/mounts"
+            # Another command holds a live mount of the boot partition.
+            printf '/dev/sda1 %s ext4 rw 0 0\n' "$BOOT_MNT" > "$AA_MOUNTS_FILE"
+            mount() { echo "mount $*" >> "$LK_LOG"; }
+            umount() { echo "umount $*" >> "$LK_LOG"; : > "$AA_MOUNTS_FILE"; }
+            # flock stand-in: busy for a non-blocking try, granted when blocking.
+            AA_FLOCK="$LK_DIR/flock"
+            printf '#!/bin/sh\n[ "$1" = -n ] && { echo "flock-try $*" >> "%s"; exit 1; }\necho "flock $*" >> "%s"\n' \
+                "$LK_LOG" "$LK_LOG" > "$AA_FLOCK"
+            chmod +x "$AA_FLOCK"
+            unset AA_BOOT_LOCK_HELD
+        }
+        cleanup_lock() { rm -rf "$LK_DIR"; unset AA_MOUNTS_FILE AA_BOOT_LOCK_HELD; }
+        Before 'setup_lock'
+        After 'cleanup_lock'
+
+        It 'waits for the lock before it touches a mount another command holds'
+            # run, not call: the lock fd 9 must not land in the spec runner.
+            When run mount_boot
+            The stderr should include "Waiting for another aa command"
+            The line 1 of contents of file "$LK_LOG" should equal "flock-try -n 9"
+            The line 2 of contents of file "$LK_LOG" should equal "flock 9"
+            The line 3 of contents of file "$LK_LOG" should start with "umount"
+            The path "$AA_BOOT_LOCK" should be exist
+        End
+
+        It 'proceeds unlocked when flock is missing, so the boot-time verify is never blocked'
+            AA_FLOCK="$LK_DIR/no-such-flock"
+            When call mount_boot
+            The stderr should include "not serialised"
+            The contents of file "$LK_LOG" should include "mount /dev/sda1"
         End
     End
 
@@ -285,6 +337,18 @@ Describe 'upgrade.sh'
             The stderr should include "live root"
             The path "$IDIR/built" should not be exist
         End
+
+        It 'leaves the target slot untouched when the boot partition is not mounted'
+            # The slot device and its record on the boot partition go together:
+            # writing one without the other leaves a record that lies.
+            BOOT_MNT="$IDIR/boot"
+            mkdir -p "$BOOT_MNT"
+            write_image_to_device() { echo written > "$IDIR/written"; }
+            When run install_to_slot A 3.20
+            The status should be failure
+            The stderr should include "not mounted"
+            The path "$IDIR/written" should not be exist
+        End
     End
 
     Describe 'sed_inplace_checked()'
@@ -323,10 +387,30 @@ Describe 'upgrade.sh'
             echo 'root=/dev/sda2 rootfstype=squashfs' > "$BOOT_MNT/cmdline.txt"
             # switch_slot refuses an empty target slot: give slot B an installed image.
             printf 'SLOT_B_VERSION=3.20\n' > "$BOOT_MNT/slots.meta"
+            # The boot partition is mounted on $BOOT_MNT.
+            export AA_MOUNTS_FILE="${BOOT_MNT}.mounts"
+            printf '/dev/sda1 %s ext4 rw 0 0\n' "$BOOT_MNT" > "$AA_MOUNTS_FILE"
         }
-        cleanup() { rm -rf "$BOOT_MNT"; }
+        cleanup() {
+            rm -rf "$BOOT_MNT" "${BOOT_MNT}.mounts" "${BOOT_MNT}.bin" "${BOOT_MNT}.reboot"
+            unset AA_MOUNTS_FILE
+        }
         Before 'setup'
         After 'cleanup'
+
+        It 'refuses to switch when the boot partition is not mounted any more'
+            # A bare $BOOT_MNT holds no bootloader config: writing there flips
+            # nothing the firmware reads. Say so, instead of "No known bootloader".
+            rm -f "$BOOT_MNT/config.txt" "$BOOT_MNT/cmdline.txt"
+            mkdir -p "$BOOT_MNT/extlinux"
+            echo 'DEFAULT alpine-A' > "$BOOT_MNT/extlinux/extlinux.conf"
+            : > "$AA_MOUNTS_FILE"
+            When run switch_slot B
+            The status should be failure
+            The stderr should include "not mounted"
+            The contents of file "$BOOT_MNT/extlinux/extlinux.conf" should include "DEFAULT alpine-A"
+            The path "$BOOT_MNT/current_slot" should not be exist
+        End
 
         It 'flips the RPi config.txt + cmdline + marker to the new slot'
             When call switch_slot B

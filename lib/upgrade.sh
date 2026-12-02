@@ -22,6 +22,10 @@
 # =============================================================================
 
 BOOT_MNT="/mnt/aa-boot"
+# Lock file serialising every aa command that mounts the boot partition (see
+# acquire_boot_lock), and the flock binary taking it (busybox applet on Alpine).
+AA_BOOT_LOCK="${AA_BOOT_LOCK:-/run/aa-boot.lock}"
+AA_FLOCK="${AA_FLOCK:-flock}"
 # A slot that boots into the OS but fails to reach the verified/healthy state
 # rolls back after this many unverified boots. 1 = give it a single retry then
 # roll back (a healthy slot self-verifies on its first boot, count 0->1->reset).
@@ -103,9 +107,48 @@ boot_is_definitely_unmounted() {
     [ "$_bdu_rc" -eq 1 ]
 }
 
+# Serialise the aa commands that mount the boot partition. They all share
+# $BOOT_MNT, and mount_boot unmounts whatever is mounted there: on a bench exit
+# the verify-deadline timer fired during a persist, its mount_boot unmounted
+# the upgrade's boot partition, the upgrade then wrote the new kernel and
+# slots.meta into the bare directory, and switch_slot died "No known
+# bootloader config". The lock is held on fd 9 until this process exits, so a
+# killed holder never leaves it stale. Without flock, or without a writable
+# lock file, proceed unlocked as before: the boot-time `aa verify` must never
+# be stopped by the lock itself.
+acquire_boot_lock() {
+    [ "${AA_BOOT_LOCK_HELD:-}" = 1 ] && return 0
+    if ! command -v "$AA_FLOCK" >/dev/null 2>&1; then
+        log_warn "flock not found: boot partition access is not serialised"
+        return 0
+    fi
+    # Probe in a subshell first: a failed redirection on `exec` (a special
+    # built-in) makes a non-interactive shell exit.
+    if ! ( exec 9>>"$AA_BOOT_LOCK" ) 2>/dev/null; then
+        log_warn "Cannot open ${AA_BOOT_LOCK}: boot partition access is not serialised"
+        return 0
+    fi
+    exec 9>>"$AA_BOOT_LOCK"
+    if ! "$AA_FLOCK" -n 9; then
+        log_info "Waiting for another aa command to release the boot partition (${AA_BOOT_LOCK})..."
+        if ! "$AA_FLOCK" 9; then
+            log_warn "Could not lock ${AA_BOOT_LOCK}: boot partition access is not serialised"
+            return 0
+        fi
+    fi
+    AA_BOOT_LOCK_HELD=1
+}
+
+# Refuse to write boot state when $BOOT_MNT is not the mounted boot partition:
+# a bare directory there takes every write and boots nothing.
+assert_boot_mounted() {
+    boot_is_mounted || die "The boot partition is not mounted on ${BOOT_MNT} any more (unmounted by another command?): stopping before writing boot state. Retry once no other aa command runs."
+}
+
 # Mount the boot partition (partition 1) at $BOOT_MNT
 mount_boot() {
     local disk part1
+    acquire_boot_lock
     disk=$(get_boot_disk)
     part1=$(get_part_dev "$disk" 1)
     # Recover from a prior run killed mid-flight (SSH severed on a control-host
@@ -252,6 +295,10 @@ install_to_slot() {
     local squashfs="/tmp/system-${target_slot}.squashfs"
     generate_system_squashfs "$squashfs"
 
+    # The build runs for minutes: check the boot partition is still the one
+    # mounted before the slot and its record diverge.
+    assert_boot_mounted
+
     log_step "Writing image to slot $target_slot ($slot_dev)..."
     local slot_sha slot_vmeta=""
     if verity_enabled; then
@@ -303,6 +350,7 @@ switch_slot() {
     disk=$(get_boot_disk)
     partnum=$(slot_to_partnum "$new_slot")
     slot_dev=$(get_part_dev "$disk" "$partnum")
+    assert_boot_mounted
 
     # Refuse to point the bootloader at an empty slot: it has no installed image
     # (no SLOT_x_VERSION), so its vmlinuz-<slot> never loads, the boot counter
