@@ -462,6 +462,24 @@ Describe 'upgrade.sh'
             The stderr should be defined
         End
 
+        It 'stops before the kernel and the record when the boot partition went away during the write'
+            # A node's old, unlocked aa (its deadline) can still unmount during
+            # the multi-minute write: the kernel and the record would then go
+            # into the bare directory, over the slot's dropped record.
+            BOOT_MNT="$IDIR/boot"
+            mkdir -p "$BOOT_MNT"
+            printf '/dev/sda1 %s ext4 rw 0 0\n' "$BOOT_MNT" >> "$AA_MOUNTS_FILE"
+            verity_enabled() { return 1; }
+            place_slot_kernel() { echo placed > "$IDIR/placed"; }
+            write_image_to_device() { printf '/dev/sda3 /media/root-ro squashfs ro 0 0\n' > "$AA_MOUNTS_FILE"; echo deadbeef; }
+            install_errexit() { set -e; install_to_slot A 3.20; }
+            When run install_errexit
+            The status should be failure
+            The stderr should include "not mounted"
+            The path "$IDIR/placed" should not be exist
+            The stdout should be defined
+        End
+
         It 'drops the slot record before writing, so an interrupted write leaves no bootable record'
             # Killed between the device write and the new record, a persist
             # used to leave the previous image's record (VERIFIED=true) over a
@@ -531,6 +549,17 @@ Describe 'upgrade.sh'
         }
         Before 'setup'
         After 'cleanup'
+
+        It 'refuses to switch when another device is mounted there'
+            rm -f "$BOOT_MNT/config.txt" "$BOOT_MNT/cmdline.txt"
+            mkdir -p "$BOOT_MNT/extlinux"
+            echo 'DEFAULT alpine-A' > "$BOOT_MNT/extlinux/extlinux.conf"
+            printf '/dev/sdb1 %s ext4 rw 0 0\n' "$BOOT_MNT" > "$AA_MOUNTS_FILE"
+            When run switch_slot B
+            The status should be failure
+            The stderr should include "/dev/sda1"
+            The contents of file "$BOOT_MNT/extlinux/extlinux.conf" should include "DEFAULT alpine-A"
+        End
 
         It 'refuses to switch when the boot partition is not mounted any more'
             # A bare $BOOT_MNT holds no bootloader config: writing there flips

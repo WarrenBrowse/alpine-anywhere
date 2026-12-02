@@ -186,10 +186,26 @@ install_boot_traps() {
     trap 'exit 143' TERM
 }
 
-# Refuse to write boot state when $BOOT_MNT is not the mounted boot partition:
-# a bare directory there takes every write and boots nothing.
+# Device mounted on $BOOT_MNT (the last mount there wins), empty when none.
+boot_mount_source() {
+    awk -v m="$BOOT_MNT" '$2 == m { s = $1 } END { print s }' "${AA_MOUNTS_FILE:-/proc/mounts}" 2>/dev/null
+}
+
+# Refuse to write boot state unless $BOOT_MNT holds the boot partition itself
+# (EXPECTED_DEV, default partition 1 of the boot disk): a bare directory there
+# takes every write and boots nothing, and so does another device.
 assert_boot_mounted() {
-    boot_is_mounted || die "The boot partition is not mounted on ${BOOT_MNT} any more (unmounted by another command?): stopping before writing boot state. Retry once no other aa command runs."
+    local want="${1:-}" got
+    [ -n "$want" ] || want=$(get_part_dev "$(get_boot_disk)" 1)
+    got=$(boot_mount_source)
+    [ -n "$got" ] || die "The boot partition is not mounted on ${BOOT_MNT} any more (unmounted by another command?): stopping before writing boot state. Retry once no other aa command runs."
+    [ "$got" = "$want" ] && return 0
+    # The same device under another name (a symlink) is the boot partition.
+    local got_real want_real
+    got_real=$(readlink -f "$got" 2>/dev/null) || got_real=""
+    want_real=$(readlink -f "$want" 2>/dev/null) || want_real=""
+    [ -n "$got_real" ] && [ "$got_real" = "$want_real" ] && return 0
+    die "${BOOT_MNT} holds ${got}, not the boot partition ${want}: stopping before writing boot state."
 }
 
 # Mount the boot partition (partition 1) at $BOOT_MNT
@@ -372,6 +388,7 @@ install_to_slot() {
     # with no rollback left. With no VERSION both refuse it.
     set_slot_meta "$target_slot" "VERIFIED" "false"
     unset_slot_meta "$target_slot" "VERSION"
+    assert_boot_mounted
 
     log_step "Writing image to slot $target_slot ($slot_dev)..."
     local slot_sha slot_vmeta=""
@@ -382,6 +399,10 @@ install_to_slot() {
         slot_sha=$(write_image_to_device "$squashfs" "$slot_dev")
     fi
     log_info "Slot $target_slot written: $(du -h "$squashfs" | cut -f1)"
+
+    # The write runs for minutes too: the kernel and the record go only onto
+    # the boot partition, never into a bare $BOOT_MNT.
+    assert_boot_mounted
 
     # Per-slot kernel on the boot partition (rollback-safe: kernel + userspace
     # stay paired even if the kernel version differs between slots).
