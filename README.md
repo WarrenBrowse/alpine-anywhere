@@ -104,6 +104,43 @@ with the target `(empty)` and the loader on the running slot, and has to be run
 again. Until then, persist only more than 600 s after a boot (past the verify
 deadline) and never beside another `aa` command.
 
+### Where a build works, and what it trusts
+
+A root build stages what it later trusts (the kernel and initramfs it copies
+to the boot partition, the slot image, the captured SSH host keys) in one
+directory it creates with `mktemp` under a root-only (0700) parent, `/run/aa`.
+`aa upgrade --local` first re-executes itself in a private mount namespace
+whose `/tmp` is a fresh root-only tmpfs, and builds there: the build's chroot
+mounts and its files disappear with the namespace, even when it is killed.
+Nothing a build trusts has a fixed name in `/tmp` or `/var/tmp`, where any
+account of the machine (an exit's unprivileged user among them) could create
+it first and swap the initramfs before it reaches the boot partition.
+
+Each kernel and initramfs is read back from the boot partition and compared
+with the build's copy (sha256), and the slot record keeps both digests
+(`SLOT_<slot>_KERNEL_SHA256`, `SLOT_<slot>_INITRAMFS_SHA256`) next to the
+image's `SLOT_<slot>_SHA256`.
+
+Run as root, `aa` refuses a build input another account could change: the
+`--custom-script`, the `--custom-files` and `--ssh-host-keys` directories,
+and `$HOME/.local/share/alpine-anywhere` (whose copy of the tool and its
+initramfs payloads a build prefers), when the path or a directory above it
+belongs to another account or is writable by one (a sticky directory such as
+`/var/tmp` may sit above a path that is root's). `HOME=/var/tmp/aa-build` is
+therefore accepted only once root created that directory.
+
+TERM or INT stops a build at once: the build runs in the background, and the
+signal freezes, terminates and then kills its whole process tree before the
+work directory is unmounted and removed. A stop during the build leaves the
+loader on the running slot and the target slot's record as it was; the build
+starts again from nothing on the next run.
+
+A node runs the `aa` baked into its running slot for an on-node rebuild (`aa
+upgrade --local`), and the control host's copy for a control-host persist
+(`alpine-anywhere upgrade`, which deploys its scripts first). The second takes
+effect at once; the first only once the node booted a slot built at this
+version.
+
 ### Build hooks (`--custom-script` / `--custom-files`)
 
 `--custom-files PATH` stages a file or directory into the image build, exposed to

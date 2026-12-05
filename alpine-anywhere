@@ -149,6 +149,10 @@ main() {
     # --encrypt-data and the whole data/verity family were lost too).
     maybe_escalate_root "$@"
 
+    # An upgrade builds on a running system: in its own mount namespace, over
+    # a /tmp of its own (re-executes this script once).
+    AA_SELF="$0" maybe_enter_private_tmp "$@"
+
     # Print banner
     print_banner
 
@@ -402,6 +406,7 @@ run_local_ab_install() {
 
     # Setup directories
     setup_install_dirs "$HOME"
+    assert_install_base_trusted
     create_install_dirs
 
     # Step 1: Validations
@@ -434,8 +439,8 @@ run_local_ab_install() {
     # provided). Captured now, before the disk is wiped; staged into the
     # installer by generate_pivot_init.
     if [ -z "$SSH_HOST_KEY_DIR" ]; then
-        if capture_host_identity /tmp/aa-captured-keys; then
-            SSH_HOST_KEY_DIR=/tmp/aa-captured-keys
+        if capture_host_identity "${WORK_DIR}/captured-keys"; then
+            SSH_HOST_KEY_DIR="${WORK_DIR}/captured-keys"
         fi
     fi
 
@@ -574,6 +579,7 @@ run_local_upgrade() {
 
     # Setup directories
     setup_install_dirs "$HOME"
+    assert_install_base_trusted
 
     # Check we're running on an A/B installed system (immutable squashfs root)
     if ! mount 2>/dev/null | grep -q '/media/root-ro'; then
@@ -590,8 +596,8 @@ run_local_upgrade() {
     # Preserve SSH host identity across the upgrade (handles dropbear<->openssh
     # transitions; for same-format, persist_host_keys reads live /etc/ssh anyway).
     if [ -z "$SSH_HOST_KEY_DIR" ]; then
-        if capture_host_identity /tmp/aa-captured-keys; then
-            SSH_HOST_KEY_DIR=/tmp/aa-captured-keys
+        if capture_host_identity "${WORK_DIR}/captured-keys"; then
+            SSH_HOST_KEY_DIR="${WORK_DIR}/captured-keys"
         fi
     fi
 

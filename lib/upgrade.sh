@@ -51,6 +51,30 @@ slot_action_lock_mode() {
         *)                      echo strict ;;
     esac
 }
+
+# Re-execute a local upgrade inside a private mount namespace whose /tmp is a
+# fresh root-only tmpfs. Whatever the build or a tool it runs puts in /tmp is
+# then out of reach of every other account of the node, and the build's
+# mounts (its chroot's /dev, /proc, /sys, the tmpfs itself) disappear with the
+# namespace even when the build is killed. Without unshare, or where the
+# kernel refuses a namespace, the build still runs in its private work
+# directory under /run/aa (create_work_dir).
+AA_UNSHARE="${AA_UNSHARE:-unshare}"
+# AA_SELF: this script, as it was invoked ($0 of the main script).
+maybe_enter_private_tmp() {
+    [ "$UPGRADE_MODE" = "true" ] && [ "$LOCAL_MODE" = "true" ] || return 0
+    [ "${AA_PRIVATE_TMP:-}" = 1 ] && return 0
+    [ "$(aa_euid)" -eq 0 ] || return 0
+    if ! "$AA_UNSHARE" -m --propagation private true 2>/dev/null; then
+        log_warn "No private mount namespace here (${AA_UNSHARE}); building under $(aa_work_parent) only"
+        return 0
+    fi
+    log_info "Building in a private mount namespace with its own /tmp"
+    exec "$AA_UNSHARE" -m --propagation private /bin/sh -c \
+        'mount -t tmpfs -o mode=0700,nosuid,nodev aa-private-tmp /tmp && AA_PRIVATE_TMP=1 exec /bin/sh "$0" "$@"' \
+        "$AA_SELF" "$@"
+}
+
 # A slot that boots into the OS but fails to reach the verified/healthy state
 # rolls back after this many unverified boots. 1 = give it a single retry then
 # roll back (a healthy slot self-verifies on its first boot, count 0->1->reset).
@@ -383,15 +407,16 @@ install_to_slot() {
 
     log_step "Building Alpine $version for slot $target_slot..."
 
-    # generate_system_squashfs writes the image and stashes the matching
-    # kernel/initramfs under /tmp/boot-files (applies all customization hooks).
-    local squashfs="/tmp/system-${target_slot}.squashfs"
-    # 9>&-: the build's children (apk, chroot, mksquashfs) run for minutes and
-    # must not inherit the lock fd, or a killed holder's build would keep the
-    # lock. The shell keeps it through a close-on-exec copy. The slot write
-    # below keeps fd 9 on purpose: while a dd outlives a killed holder, the
-    # slot it writes is still in use and the lock must say so.
-    generate_system_squashfs "$squashfs" 9>&-
+    # The image, the kernel and the initramfs are built into the private work
+    # directory (create_work_dir), never under a name another account of this
+    # machine can create first. The build's children (apk, chroot,
+    # mksquashfs) run for minutes without the lock fd (aa_build_image); the
+    # slot write below keeps fd 9 on purpose: while a dd outlives a killed
+    # holder, the slot it writes is still in use and the lock must say so.
+    aa_require_work_dir
+    local squashfs="${WORK_DIR}/system-${target_slot}.squashfs"
+    local boot_files="${WORK_DIR}/boot-files"
+    aa_build_image "$squashfs"
 
     # The build runs for minutes: check the boot partition is still the one
     # mounted before the slot and its record diverge.
@@ -424,7 +449,8 @@ install_to_slot() {
     # Per-slot kernel on the boot partition (rollback-safe: kernel + userspace
     # stay paired even if the kernel version differs between slots).
     place_slot_kernel "$BOOT_MNT" "$target_slot" \
-        "/tmp/boot-files/vmlinuz" "/tmp/boot-files/initramfs"
+        "${boot_files}/vmlinuz" "${boot_files}/initramfs"
+    record_slot_kernel "$target_slot"
 
     set_slot_meta "$target_slot" "INSTALLED" "$(date -Iseconds)"
     set_slot_meta "$target_slot" "BOOT_COUNT" "0"
@@ -451,7 +477,7 @@ install_to_slot() {
     set_slot_meta "$target_slot" "VERSION" "$version"
 
     rm -f "$squashfs"
-    rm -rf /tmp/boot-files
+    rm -rf "$boot_files"
     log_info "Slot $target_slot ready (Alpine $version)"
 }
 

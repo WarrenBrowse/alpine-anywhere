@@ -516,8 +516,10 @@ EOS
             get_boot_disk() { echo /dev/sda; }
             get_part_dev() { echo "/dev/sda$2"; }
             generate_system_squashfs() { echo built > "$IDIR/built"; }
+            record_slot_kernel() { :; }
+            WORK_DIR=$(mktemp -d)
         }
-        cleanup_install() { rm -rf "$IDIR"; unset AA_MOUNTS_FILE; }
+        cleanup_install() { rm -rf "$IDIR" "$WORK_DIR"; unset AA_MOUNTS_FILE; }
         Before 'setup_install'
         After 'cleanup_install'
 
@@ -642,8 +644,10 @@ EOS
                 printf '/dev/sda1 %s ext4 rw 0 0\n' "$BOOT_MNT" >> "$AA_MOUNTS_FILE"
             }
             umount_boot() { echo umount_boot >> "$SDIR/log"; }
+            record_slot_kernel() { :; }
+            WORK_DIR=$(mktemp -d)
         }
-        cleanup_sec() { rm -rf "$SDIR"; unset AA_MOUNTS_FILE; }
+        cleanup_sec() { rm -rf "$SDIR" "$WORK_DIR"; unset AA_MOUNTS_FILE; }
         Before 'setup_sec'
         After 'cleanup_sec'
         install_sec_errexit() { set -e; install_secondary_slot /dev/sda B; }
@@ -1043,8 +1047,10 @@ EOS
             printf 'SLOT_A_VERSION=3.24\nSLOT_A_VERIFIED=true\nSLOT_A_BOOT_COUNT=0\nSLOT_B_VERSION=3.24\nSLOT_B_VERIFIED=false\nSLOT_B_BOOT_COUNT=0\n' \
                 > "$BOOT_MNT/slots.meta"
             DRY_RUN=false FORCE=true
+            record_slot_kernel() { :; }
+            WORK_DIR=$(mktemp -d)
         }
-        cleanup_ru() { rm -rf "$BOOT_MNT" "${BOOT_MNT}.mounts"; unset AA_MOUNTS_FILE; DRY_RUN=true; }
+        cleanup_ru() { rm -rf "$BOOT_MNT" "${BOOT_MNT}.mounts" "$WORK_DIR"; unset AA_MOUNTS_FILE; DRY_RUN=true; }
         Before 'setup_ru'
         After 'cleanup_ru'
         # errexit as in the real script, so a death in $(...) stops the upgrade.

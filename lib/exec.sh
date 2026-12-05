@@ -16,6 +16,18 @@ setup_install_dirs() {
     INSTALL_LOG_DIR="${INSTALL_BASE_DIR}/log"
 }
 
+# As root, everything under INSTALL_BASE_DIR is run or baked (a deployed CLI,
+# its modules, the initramfs payloads, the cached minirootfs), so the
+# directory and each one above it must be changeable by root alone. Created
+# first when missing, then checked: a HOME under /var/tmp that another account
+# created first is refused, not adopted.
+assert_install_base_trusted() {
+    [ "$(aa_euid)" -eq 0 ] || return 0
+    [ -n "$INSTALL_BASE_DIR" ] || return 0
+    ( umask 077; mkdir -p "$INSTALL_BASE_DIR" ) || die "Cannot create ${INSTALL_BASE_DIR}"
+    aa_assert_trusted_path "$INSTALL_BASE_DIR"
+}
+
 # Create directory structure on target
 create_install_dirs() {
     run_cmd "mkdir -p '${INSTALL_BASE_DIR}' '${INSTALL_LIB_DIR}' '${INSTALL_CACHE_DIR}' '${INSTALL_LOG_DIR}'"
@@ -36,8 +48,8 @@ deploy_scripts_to_remote() {
 
     log_debug "Remote install dir: ${INSTALL_BASE_DIR}"
 
-    # Create directories
-    ssh_exec "mkdir -p '${INSTALL_BASE_DIR}' '${INSTALL_LIB_DIR}' '${INSTALL_CACHE_DIR}' '${INSTALL_LOG_DIR}'"
+    # Create directories (root's alone: their content runs as root there)
+    ssh_exec "umask 077; mkdir -p '${INSTALL_BASE_DIR}' '${INSTALL_LIB_DIR}' '${INSTALL_CACHE_DIR}' '${INSTALL_LOG_DIR}'"
 
     # Copy main script to base dir
     log_info "Copying scripts..."
@@ -108,7 +120,12 @@ stage_data_passphrase() {
     # world-readable even briefly (the default umask would leave it 0644).
     ( umask 077; : > "$tmp" )
     printf '%s' "$p1" > "$tmp"
-    scp_to_remote "$tmp" "/tmp/aa-data.key"
+    # Into the remote's private install directory, never a fixed name in its
+    # /tmp, where another account could own the file first and read it.
+    DATA_KEYFILE_REMOTE="${INSTALL_BASE_DIR}/aa-data.key"
+    local ssh_opts; ssh_opts=$(_ssh_opts)
+    # shellcheck disable=SC2086
+    ssh $ssh_opts "${TARGET_USER}@${TARGET_HOST}" "umask 077; cat > '${DATA_KEYFILE_REMOTE}'" < "$tmp"
     # Best-effort shred + remove the transient local copy (secure_wipe_dir's
     # glob does not match aa-data.key, so shred it by name explicitly).
     command -v shred >/dev/null 2>&1 && shred -u "$tmp" 2>/dev/null
@@ -123,17 +140,21 @@ run_on_remote() {
     log_step "Executing on remote server..."
 
     # Where the alpine-anywhere CLI lives on the remote, and where to stage files.
-    # Fresh install/live: scripts were deployed to INSTALL_BASE_DIR. Upgrade/slot
-    # ops on an already-installed system: no deploy, use the baked CLI on PATH and
-    # stage into /tmp.
+    # Fresh install/live/upgrade: scripts were deployed to INSTALL_BASE_DIR.
+    # Slot ops on an already-installed system: no deploy, the baked CLI on PATH.
+    # Files are staged in the remote user's private install directory either
+    # way, never in its /tmp: root builds from them.
     local remote_aa stage_dir
     if [ -n "$INSTALL_BASE_DIR" ]; then
         remote_aa="${INSTALL_BASE_DIR}/alpine-anywhere"
-        stage_dir="$INSTALL_BASE_DIR"
     else
         remote_aa="/usr/local/bin/aa"   # baked management command
-        stage_dir="/tmp"
+        if [ -n "$CUSTOM_SCRIPT$CUSTOM_FILES$SSH_HOST_KEY_DIR" ]; then
+            setup_install_dirs "$(ssh_exec_capture 'echo $HOME')"
+            ssh_exec "umask 077; mkdir -p '${INSTALL_BASE_DIR}'"
+        fi
     fi
+    stage_dir="$INSTALL_BASE_DIR"
 
     # Stage control-host customization inputs onto the remote, then point the
     # remote CLI at the remote copies.
@@ -170,6 +191,7 @@ run_on_remote() {
     local aa_ver remote_cmd
     aa_ver=$(aa_version)
     remote_cmd="AA_VERSION_OVERRIDE=$(shell_quote "$aa_ver") ${remote_aa} --local"
+    [ -n "${DATA_KEYFILE_REMOTE:-}" ] && remote_cmd="DATA_KEYFILE=$(shell_quote "$DATA_KEYFILE_REMOTE") $remote_cmd"
 
     # Pass through relevant options. Values are shell_quote'd (defence in depth
     # on top of validate_safe_inputs) so a metacharacter in any value cannot

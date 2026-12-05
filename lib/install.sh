@@ -585,8 +585,9 @@ get_esp_dev() {
 }
 
 # Path to the LUKS key material (the passphrase bytes) staged by the control
-# host; used at format time and never left on the installed system.
-DATA_KEYFILE="${DATA_KEYFILE:-/tmp/aa-data.key}"
+# host; used at format time and never left on the installed system. Unset, it
+# lives in the private work directory (format_data_partition).
+DATA_KEYFILE="${DATA_KEYFILE:-}"
 # Mapper name for the unlocked data device.
 DATA_MAPPER="${DATA_MAPPER:-aa-data}"
 
@@ -628,6 +629,10 @@ format_data_partition() {
 
     local fs_dev="$_fdp_dev" luks_uuid=""
     if encrypt_enabled; then
+        if [ -z "$DATA_KEYFILE" ]; then
+            aa_require_work_dir
+            DATA_KEYFILE="${WORK_DIR}/aa-data.key"
+        fi
         command_exists cryptsetup || die "cryptsetup not found (needed for --encrypt-data)"
         # Resolve key material. For ssh/passphrase methods the control host staged
         # the passphrase bytes at DATA_KEYFILE; for keyfile+URL we fetch it now;
@@ -760,6 +765,10 @@ upgrade_base_system() {
 generate_system_squashfs() {
     local squashfs_output="$1"
 
+    # Everything the build later trusts goes into the private work directory,
+    # each under a name that must not exist yet (see create_work_dir).
+    aa_require_work_dir
+
     # Ensure chroot'd build steps resolve Alpine binaries regardless of the build
     # HOST's PATH. A host that symlinks /sbin and /bin into /usr/bin (Arch /
     # SystemRescue rescue env) has a PATH without /sbin or /bin, which `chroot`
@@ -771,8 +780,8 @@ generate_system_squashfs() {
     resolve_init_system
     log_step "Building Alpine system image (init: ${INIT_SYSTEM})..."
 
-    local build_dir
-    build_dir=$(mktemp -d)
+    local build_dir="${WORK_DIR}/root"
+    mkdir "$build_dir" || die "Cannot create the build root ${build_dir} (it must not exist yet)"
 
     # Extract minirootfs. Download to a file first (not a streamed pipe) so the
     # archive can be integrity-checked against its published sha512 before any
@@ -787,7 +796,7 @@ generate_system_squashfs() {
         enforce_integrity "$minirootfs_url" "${INSTALL_CACHE_DIR}/minirootfs.tar.gz"
         require tar -xzf "${INSTALL_CACHE_DIR}/minirootfs.tar.gz" -C "$build_dir"
     else
-        local minirootfs_tgz="${build_dir}.minirootfs.tar.gz"
+        local minirootfs_tgz="${WORK_DIR}/minirootfs.tar.gz"
         download_file "$minirootfs_url" "$minirootfs_tgz"
         require tar -xzf "$minirootfs_tgz" -C "$build_dir"
         rm -f "$minirootfs_tgz"
@@ -959,15 +968,16 @@ EOF
     umount "${build_dir}/proc" 2>/dev/null || true
 
     # Save boot files BEFORE creating squashfs (we'll extract them for boot partition)
-    mkdir -p /tmp/boot-files
-    cp "${build_dir}"/boot/vmlinuz-* /tmp/boot-files/vmlinuz 2>/dev/null || true
-    cp "${build_dir}"/boot/initramfs-* /tmp/boot-files/initramfs 2>/dev/null || true
-    cp "${build_dir}"/boot/*.dtb /tmp/boot-files/ 2>/dev/null || true
-    cp -r "${build_dir}"/boot/overlays /tmp/boot-files/ 2>/dev/null || true
+    local boot_files="${WORK_DIR}/boot-files"
+    mkdir "$boot_files" || die "Cannot create ${boot_files} (it must not exist yet)"
+    cp "${build_dir}"/boot/vmlinuz-* "${boot_files}/vmlinuz" 2>/dev/null || true
+    cp "${build_dir}"/boot/initramfs-* "${boot_files}/initramfs" 2>/dev/null || true
+    cp "${build_dir}"/boot/*.dtb "${boot_files}/" 2>/dev/null || true
+    cp -r "${build_dir}"/boot/overlays "${boot_files}/" 2>/dev/null || true
     # RPi firmware files
-    cp "${build_dir}"/boot/start*.elf /tmp/boot-files/ 2>/dev/null || true
-    cp "${build_dir}"/boot/fixup*.dat /tmp/boot-files/ 2>/dev/null || true
-    cp "${build_dir}"/boot/bootcode.bin /tmp/boot-files/ 2>/dev/null || true
+    cp "${build_dir}"/boot/start*.elf "${boot_files}/" 2>/dev/null || true
+    cp "${build_dir}"/boot/fixup*.dat "${boot_files}/" 2>/dev/null || true
+    cp "${build_dir}"/boot/bootcode.bin "${boot_files}/" 2>/dev/null || true
 
     # On a Raspberry Pi, refuse a kernel the firmware can't boot. The RPi
     # firmware (non-UEFI) only loads a FLAT arm64 `Image` (magic "ARMd" at
@@ -977,13 +987,13 @@ EOF
     # build time instead of producing an unbootable slot. linux-rpi ships the
     # flat Image, so the default path is unaffected; this only bites a
     # --kernel-pkg override like linux-lts/linux-edge on a Pi.
-    assert_rpi_bootable_kernel /tmp/boot-files/vmlinuz
+    assert_rpi_bootable_kernel "${boot_files}/vmlinuz"
 
     # A/B boot-guard: patch this slot's initramfs so a failed/unverified boot
     # rolls back to the other slot. Runs in the initramfs right before
     # switch_root (modules loaded, busybox ready, disk accessible) - the one
     # environment where rdinit=/init=/early-/init all failed before.
-    wrap_boot_initramfs /tmp/boot-files/initramfs
+    wrap_boot_initramfs "${boot_files}/initramfs"
 
     # Create squashfs
     log_info "Creating squashfs image..."
@@ -1010,6 +1020,10 @@ run_custom_script() {
     local root="$1"
     [ -n "$CUSTOM_SCRIPT" ] || return 0
     [ -f "$CUSTOM_SCRIPT" ] || die "Custom script not found: $CUSTOM_SCRIPT"
+    # Root runs it inside the image and bakes the files: neither may sit where
+    # another account can rewrite it.
+    aa_assert_build_input "$CUSTOM_SCRIPT"
+    [ -z "$CUSTOM_FILES" ] || aa_assert_build_input "$CUSTOM_FILES"
 
     # Stage --custom-files (file or dir) into the chroot and expose its location
     # to the hook via $AA_CUSTOM_FILES_DIR. Lets a build hook install a pre-built
@@ -1594,7 +1608,8 @@ wrap_boot_initramfs() {
     local img="$1"
     [ -f "$img" ] || { log_warn "initramfs $img missing; skipping boot-guard"; return 0; }
     log_info "Wrapping initramfs with A/B boot-guard (init.aa before switch_root)..."
-    local tmp; tmp=$(mktemp -d)
+    local tmp
+    if [ -n "${WORK_DIR:-}" ]; then tmp=$(mktemp -d "${WORK_DIR}/initramfs.XXXXXX"); else tmp=$(mktemp -d); fi
     # An unpack failure here means the freshly built initramfs cannot be read
     # back (e.g. mkinitfs switched to a compression BusyBox cannot open). Skipping
     # would ship an A/B slot with NO boot-guard and NO PARTUUID resolver, the
@@ -1997,7 +2012,8 @@ EOF
 # This is what lets an existing server keep its SSH identity after install.
 capture_host_identity() {
     local dest="$1"
-    mkdir -p "$dest"
+    # A private key goes here: a directory that did not exist, root's alone.
+    ( umask 077; mkdir "$dest" ) || die "Cannot create ${dest} for the host keys (it must not exist yet)"
 
     if ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
         cp /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub "$dest"/ 2>/dev/null
@@ -2040,6 +2056,7 @@ persist_host_keys() {
 
     # Locate canonical OpenSSH-format source keys
     if [ -n "$SSH_HOST_KEY_DIR" ] && ls "$SSH_HOST_KEY_DIR"/ssh_host_*_key >/dev/null 2>&1; then
+        aa_assert_build_input "$SSH_HOST_KEY_DIR"
         srcdir="$SSH_HOST_KEY_DIR"
     elif ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
         srcdir="/etc/ssh"   # e.g. A/B upgrade building on the running OpenSSH system
@@ -2168,8 +2185,8 @@ run_ab_install() {
     # pivot install, where a post-pivot network loss must not brick the box (a
     # reboot then returns to the untouched prior OS).
     assert_build_prerequisites
-    local squashfs="/tmp/system.squashfs"
-    generate_system_squashfs "$squashfs"
+    local squashfs="${WORK_DIR}/system.squashfs" boot_files="${WORK_DIR}/boot-files"
+    aa_build_image "$squashfs"
 
     # Step 2: Partition disk (DESTRUCTIVE - reached only once the image built ok).
     # First release anything still holding the target disk. After a pivot the old
@@ -2217,11 +2234,11 @@ run_ab_install() {
 
     log_step "Installing boot files..."
     # Shared boot files: firmware, DTBs, overlays (identical for both slots)
-    cp /tmp/boot-files/*.elf /tmp/boot-files/*.dat /tmp/boot-files/*.bin "$boot_mnt/" 2>/dev/null || true
-    cp /tmp/boot-files/*.dtb "$boot_mnt/" 2>/dev/null || true
-    cp -r /tmp/boot-files/overlays "$boot_mnt/" 2>/dev/null || true
+    cp "$boot_files"/*.elf "$boot_files"/*.dat "$boot_files"/*.bin "$boot_mnt/" 2>/dev/null || true
+    cp "$boot_files"/*.dtb "$boot_mnt/" 2>/dev/null || true
+    cp -r "$boot_files"/overlays "$boot_mnt/" 2>/dev/null || true
     # Per-slot kernel: slot A gets vmlinuz-A / initramfs-A
-    place_slot_kernel "$boot_mnt" "A" "/tmp/boot-files/vmlinuz" "/tmp/boot-files/initramfs"
+    place_slot_kernel "$boot_mnt" "A" "${boot_files}/vmlinuz" "${boot_files}/initramfs"
 
     # Step 5: Configure bootloader
     install_boot_config "$boot_mnt" "$disk"
@@ -2259,7 +2276,7 @@ run_ab_install() {
     # Cleanup
     require umount "$boot_mnt"
     rm -f "$squashfs"
-    rm -rf /tmp/boot-files
+    rm -rf "$boot_files"
 
     # Create slot metadata on boot partition.
     # current_slot: single-line slot letter (A/B), read by upgrade.sh.
@@ -2361,9 +2378,9 @@ install_secondary_slot() {
     mount_boot "$disk"
     assert_boot_mounted
 
-    sq="/tmp/system-${slot}.squashfs"
-    # 9>&-: the build's children must not inherit the lock (see install_to_slot).
-    generate_system_squashfs "$sq" 9>&-   # builds image, wraps initramfs, saves /tmp/boot-files
+    aa_require_work_dir
+    sq="${WORK_DIR}/system-${slot}.squashfs"
+    aa_build_image "$sq"   # builds the image, wraps the initramfs, saves WORK_DIR/boot-files
 
     # Drop the slot's record before its device is overwritten (see
     # install_to_slot): an interrupted write leaves no record to boot it by.
@@ -2383,7 +2400,8 @@ install_secondary_slot() {
     log_info "Slot $slot written: $(du -h "$sq" 2>/dev/null | cut -f1)"
 
     assert_boot_mounted
-    place_slot_kernel "$BOOT_MNT" "$slot" "/tmp/boot-files/vmlinuz" "/tmp/boot-files/initramfs"
+    place_slot_kernel "$BOOT_MNT" "$slot" "${WORK_DIR}/boot-files/vmlinuz" "${WORK_DIR}/boot-files/initramfs"
+    record_slot_kernel "$slot"
     set_slot_meta "$slot" "INSTALLED" "$(date -Iseconds)"
     set_slot_meta "$slot" "VERIFIED" "false"
     set_slot_meta "$slot" "BOOT_COUNT" "0"
@@ -2408,7 +2426,7 @@ install_secondary_slot() {
     set_slot_meta "$slot" "VERSION" "$ALPINE_VERSION"
     umount_boot
 
-    rm -f "$sq"; rm -rf /tmp/boot-files
+    rm -f "$sq"; rm -rf "${WORK_DIR}/boot-files"
     log_info "Slot $slot installed; active slot unchanged. Boot it with: aa switch $slot && reboot"
 }
 
@@ -2449,11 +2467,62 @@ slot_kernel_opts() {
     echo "$opts"
 }
 
-# Place a slot's kernel + initramfs on the boot partition as vmlinuz-<slot>/initramfs-<slot>
+# Place a slot's kernel + initramfs on the boot partition as vmlinuz-<slot>/initramfs-<slot>,
+# each read back and compared with what the build produced before it counts.
 place_slot_kernel() {
     local boot_mnt="$1" slot="$2" src_vmlinuz="$3" src_initramfs="$4"
-    cp "$src_vmlinuz"   "${boot_mnt}/vmlinuz-${slot}"
-    cp "$src_initramfs" "${boot_mnt}/initramfs-${slot}"
+    place_boot_file "$src_vmlinuz" "${boot_mnt}/vmlinuz-${slot}"
+    place_boot_file "$src_initramfs" "${boot_mnt}/initramfs-${slot}"
+}
+
+place_boot_file() {
+    local src="$1" dst="$2" want got
+    [ -f "$src" ] && [ ! -L "$src" ] || die "Boot file ${src} is missing or a link"
+    want=$(sha256_file "$src")
+    cp "$src" "$dst" || die "Cannot copy ${src} to ${dst}"
+    sync
+    got=$(sha256_file "$dst")
+    [ "$got" = "$want" ] || die "${dst} does not match what the build produced (sha256 ${got}, built ${want})"
+    log_info "Placed $(basename "$dst"): sha256 ${got}"
+}
+
+# Record the sha256 of a slot's kernel and initramfs as placed on the boot
+# partition, so the slot can be checked against what its build produced.
+record_slot_kernel() {
+    set_slot_meta "$1" "KERNEL_SHA256" "$(sha256_file "${BOOT_MNT}/vmlinuz-$1")"
+    set_slot_meta "$1" "INITRAMFS_SHA256" "$(sha256_file "${BOOT_MNT}/initramfs-$1")"
+}
+
+# Die unless PATH, a file or a directory root will run or bake, and everything
+# above it, can be changed by root alone. Only enforced when running as root.
+aa_assert_build_input() {
+    local p="$1"
+    [ "$(aa_euid)" -eq 0 ] || return 0
+    case "$p" in /*) ;; *) p="$(cd "$(dirname "$p")" && pwd -P)/$(basename "$p")" ;; esac
+    aa_assert_trusted_path "$p"
+}
+
+# Build the system image into OUT in the background and wait for it, so a
+# TERM or INT reaches this shell at once and stops the build's whole tree
+# (cleanup -> aa_stop_build) instead of waiting for its current child. The
+# lock fd stays out of the build (9>&-): a killed holder's build must not
+# keep the boot partition locked. Decisions the build takes (dm-verity off on
+# a kernel without it, the init system) come back through the work directory.
+aa_build_image() {
+    local out="$1" rc=0
+    aa_require_work_dir
+    (
+        trap - EXIT INT TERM
+        generate_system_squashfs "$out"
+        printf 'VERITY_MODE=%s\nINIT_SYSTEM=%s\n' "$VERITY_MODE" "$INIT_SYSTEM" > "${WORK_DIR}/build.state"
+    ) 9>&- &
+    AA_BUILD_PID=$!
+    wait "$AA_BUILD_PID" || rc=$?
+    AA_BUILD_PID=""
+    [ "$rc" -eq 0 ] || die "The image build failed (status ${rc}); no slot was written"
+    [ -f "${WORK_DIR}/build.state" ] || die "The image build left no state in ${WORK_DIR}"
+    VERITY_MODE=$(sed -n 's/^VERITY_MODE=//p' "${WORK_DIR}/build.state")
+    INIT_SYSTEM=$(sed -n 's/^INIT_SYSTEM=//p' "${WORK_DIR}/build.state")
 }
 
 # Print a partition's GPT PARTUUID. Robust to busybox blkid, which ignores

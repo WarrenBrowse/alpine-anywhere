@@ -456,25 +456,208 @@ sed_inplace_checked() {
     sync "$_sic_file" 2>/dev/null || sync
 }
 
-# Create temporary working directory
+# =============================================================================
+# Private work directory and trusted paths
+# =============================================================================
+#
+# A root build stages everything it later trusts (the kernel and initramfs it
+# copies to the boot partition, the slot image, the captured host keys) in ONE
+# directory that root creates with mktemp under a root-only (0700) parent. /tmp
+# is writable by every account of the machine, the exit's own unprivileged
+# user among them: a fixed name there can be created first by that account,
+# which then owns the directory and swaps the initramfs between the copy and
+# the boot partition (root at the next boot), or reads the host keys.
+
+# Effective uid and owner/mode of a path, as functions so tests can stand in
+# for root and for another account.
+aa_euid() { id -u; }
+aa_path_uid() { stat -c %u "$1" 2>/dev/null || stat -f %u "$1"; }
+# Octal mode with the setuid/setgid/sticky digit when it is set: 700, 1777.
+aa_path_mode() {
+    local m
+    m=$(stat -c %a "$1" 2>/dev/null) || m=$(stat -f %Mp%Lp "$1") || return 1
+    case "$m" in 0???) m=${m#0} ;; esac
+    echo "$m"
+}
+
+# Parent of a root build's work directory. In the private mount namespace an
+# upgrade runs in (maybe_enter_private_tmp), /tmp is that namespace's own 0700
+# tmpfs; elsewhere /run/aa, root's 0700 directory that also holds the boot
+# partition lock.
+aa_work_parent() {
+    if [ -n "${AA_WORK_PARENT:-}" ]; then echo "$AA_WORK_PARENT"
+    elif [ "${AA_PRIVATE_TMP:-}" = 1 ]; then echo /tmp
+    else echo /run/aa; fi
+}
+
+# Die unless DIR is a directory, not a link, owned by us, mode 0700.
+aa_assert_private_dir() {
+    _apd="$1"
+    [ -n "$_apd" ] || die "No private work directory set"
+    [ ! -L "$_apd" ] || die "Refusing ${_apd}: it is a symbolic link"
+    [ -d "$_apd" ] || die "Refusing ${_apd}: not a directory"
+    _apd_uid=$(aa_path_uid "$_apd")
+    [ "$_apd_uid" = "$(aa_euid)" ] || die "Refusing ${_apd}: owned by uid ${_apd_uid}, not $(aa_euid)"
+    _apd_mode=$(aa_path_mode "$_apd")
+    [ "$_apd_mode" = 700 ] || die "Refusing ${_apd}: mode ${_apd_mode}, not 700 (another account could reach what the build trusts)"
+}
+
+# Die unless no account but root (or us) can replace PATH or anything above
+# it: every component owned by root or us, a link nowhere, and no directory
+# writable by group or others unless sticky (then only its owner can rename
+# our entry). Run as root, anything under such a path is root's to trust.
+aa_assert_trusted_path() {
+    _atp="$1" _atp_me=$(aa_euid)
+    case "$_atp" in /*) ;; *) die "Refusing ${_atp}: not an absolute path" ;; esac
+    while :; do
+        if [ -L "$_atp" ]; then die "Refusing ${1}: ${_atp} is a symbolic link"; fi
+        [ -e "$_atp" ] || die "Refusing ${1}: ${_atp} does not exist"
+        _atp_uid=$(aa_path_uid "$_atp")
+        case "$_atp_uid" in 0|"$_atp_me") ;; *) die "Refusing ${1}: ${_atp} belongs to uid ${_atp_uid}, an account that could change what root runs or bakes" ;; esac
+        _atp_mode=$(aa_path_mode "$_atp")
+        # Group or other write bit; a sticky directory keeps others' entries
+        # theirs, so it may sit above a path that is ours.
+        case "$_atp_mode" in
+            *[2367][0-7]|*[2367]) ;;
+            *) _atp_mode="" ;;
+        esac
+        if [ -n "$_atp_mode" ]; then
+            case "$_atp_mode" in [1357]???) _atp_sticky=1 ;; *) _atp_sticky="" ;; esac
+            if [ "$_atp" = "$1" ] || [ ! -d "$_atp" ] || [ -z "$_atp_sticky" ]; then
+                die "Refusing ${1}: ${_atp} is writable by another account (mode ${_atp_mode})"
+            fi
+        fi
+        [ "$_atp" = / ] && break
+        _atp=$(dirname "$_atp")
+    done
+}
+
+# Create WORK_DIR. As root: mktemp under the root-only parent, never in a
+# directory another account can write. Otherwise (a control host preparing a
+# remote run) the user's own temporary directory.
 create_work_dir() {
-    WORK_DIR=$(mktemp -d -t alpine-anywhere.XXXXXX)
+    if [ "$(aa_euid)" -ne 0 ]; then
+        WORK_DIR=$(mktemp -d -t alpine-anywhere.XXXXXX)
+        log_debug "Created work directory: $WORK_DIR"
+        return 0
+    fi
+    local parent
+    parent=$(aa_work_parent)
+    [ ! -L "$parent" ] || die "Refusing ${parent}: it is a symbolic link"
+    if [ ! -e "$parent" ]; then
+        ( umask 077; mkdir -p "$parent" ) || die "Cannot create ${parent}"
+    fi
+    aa_assert_private_dir "$parent"
+    aa_assert_trusted_path "$parent"
+    WORK_DIR=$(mktemp -d "${parent}/build.XXXXXX") || die "Cannot create a work directory under ${parent}"
+    aa_assert_private_dir "$WORK_DIR"
     log_debug "Created work directory: $WORK_DIR"
+}
+
+# Die unless WORK_DIR is a root build's private directory (see above).
+aa_require_work_dir() {
+    [ -n "${WORK_DIR:-}" ] || die "No work directory: the build needs a private one (create_work_dir)"
+    aa_assert_private_dir "$WORK_DIR"
+}
+
+# Pids of every descendant of PID, parents first.
+aa_descendants() {
+    local _ad_kids _ad_k
+    _ad_kids=$(pgrep -P "$1" 2>/dev/null) || return 0
+    for _ad_k in $_ad_kids; do
+        echo "$_ad_k"
+        aa_descendants "$_ad_k"
+    done
+}
+
+# True while PID runs; a zombie (dead, not yet reaped) does not count.
+aa_pid_alive() {
+    local st
+    kill -0 "$1" 2>/dev/null || return 1
+    st=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f1) || st=""
+    [ -n "$st" ] || st=$(ps -o stat= -p "$1" 2>/dev/null) || st=""
+    case "$st" in Z*) return 1 ;; esac
+    return 0
+}
+
+# Pid of a running image build (aa_build_image), stopped with its whole tree
+# when this process exits.
+AA_BUILD_PID=""
+
+# Stop the image build and everything it started. A shell defers a trap until
+# its foreground child ends, so the build runs in the background and the
+# signal reaches it here: the tree is frozen first (no new child escapes),
+# then terminated, then killed after a grace.
+aa_stop_build() {
+    [ -n "${AA_BUILD_PID:-}" ] || return 0
+    local pids p n=0 left
+    pids="$AA_BUILD_PID $(aa_descendants "$AA_BUILD_PID")"
+    # shellcheck disable=SC2086
+    kill -STOP $pids 2>/dev/null || true
+    for p in $(aa_descendants "$AA_BUILD_PID"); do
+        case " $pids " in *" $p "*) ;; *) pids="$pids $p" ;; esac
+    done
+    log_warn "Stopping the image build and the $(echo "$pids" | wc -w | tr -d ' ') processes of its tree"
+    # shellcheck disable=SC2086
+    kill -TERM $pids 2>/dev/null || true
+    # shellcheck disable=SC2086
+    kill -CONT $pids 2>/dev/null || true
+    while [ "$n" -lt 10 ]; do
+        left=""
+        for p in $pids; do
+            aa_pid_alive "$p" && left="$left $p"
+        done
+        [ -n "$left" ] || break
+        sleep 1
+        n=$((n + 1))
+    done
+    # shellcheck disable=SC2086
+    [ -z "$left" ] || kill -KILL $left 2>/dev/null || true
+    wait "$AA_BUILD_PID" 2>/dev/null || true
+    AA_BUILD_PID=""
+}
+
+# Mount points at or under DIR, deepest first.
+aa_mounts_under() {
+    awk -v d="$1" '$2 == d || index($2, d "/") == 1 { print $2 }' "${AA_MOUNTS_FILE:-/proc/mounts}" 2>/dev/null | sort -r
+}
+
+# Remove a work directory: first every mount under it (the build root binds
+# /dev, /proc and /sys), then its contents. Nothing is removed while a mount
+# is left under it: rm through a bind of /dev deletes the host's devices.
+aa_remove_work_dir() {
+    local d="$1" m
+    [ -n "$d" ] && [ -d "$d" ] && [ ! -L "$d" ] || return 0
+    for m in $(aa_mounts_under "$d"); do
+        umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
+    done
+    if [ -n "$(aa_mounts_under "$d")" ]; then
+        log_warn "Leaving ${d} in place: something is still mounted under it"
+        return 0
+    fi
+    secure_wipe_dir "$d"
+    rm -rf "$d"
 }
 
 # Cleanup function called on exit
 cleanup() {
     local exit_code=$?
 
+    aa_stop_build
+
     # Close SSH multiplexing if function exists
     if type close_ssh_multiplexing >/dev/null 2>&1; then
         close_ssh_multiplexing
     fi
 
+    # An upgrade that stops mid-way unmounts the boot partition it mounted.
+    if type umount_boot >/dev/null 2>&1; then
+        umount_boot 2>/dev/null || true
+    fi
+
     if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
         log_debug "Cleaning up work directory: $WORK_DIR"
-        secure_wipe_dir "$WORK_DIR"
-        rm -rf "$WORK_DIR"
+        aa_remove_work_dir "$WORK_DIR"
     fi
     exit $exit_code
 }
@@ -494,9 +677,12 @@ secure_wipe_dir() {
     fi
 }
 
-# Setup cleanup trap
+# Setup cleanup trap. INT and TERM end the process through exit, so cleanup
+# runs once, from the EXIT trap, with the signal's status.
 setup_cleanup_trap() {
-    trap cleanup EXIT INT TERM
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 }
 
 # Convert CIDR prefix to netmask

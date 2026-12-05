@@ -291,6 +291,7 @@ exit 0'
                 When call place_slot_kernel "$BD" A "$BD/vmlinuz" "$BD/initramfs"
                 The path "$BD/vmlinuz-A" should be exist
                 The path "$BD/initramfs-A" should be exist
+                The stderr should include "sha256"
             End
         End
     End
