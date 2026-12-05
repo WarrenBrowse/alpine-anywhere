@@ -49,6 +49,18 @@ Describe 'ssh.sh'
         End
     End
 
+    Describe 'scp_dir_to_remote()'
+        # Root extracting a tar keeps the archive's owners: staged files would
+        # belong to the control host's uid on the node, an account root's
+        # build must not trust (and refuses).
+        It 'extracts as the remote user, never with the control host uid'
+            ssh() { printf '%s\n' "$@" | tail -n 1; cat > /dev/null; }
+            BeforeCall 'DRY_RUN=false; TARGET_USER=root; TARGET_HOST=h; SSH_PORT=22'
+            When call scp_dir_to_remote "$SHELLSPEC_PROJECT_ROOT/spec" /root/stage
+            The output should include "tar -o -C '/root/stage' -xf -"
+        End
+    End
+
     Describe 'get_remote_authorized_keys() forced-command strip'
         It 'drops the cloud image "Please login as" trap, keeps clean keys'
             ssh_exec_capture() {

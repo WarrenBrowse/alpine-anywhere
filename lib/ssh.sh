@@ -272,6 +272,8 @@ scp_to_remote() {
 
 # Copy a directory's CONTENTS to a remote directory via a tar stream over ssh
 # (busybox tar is enough; no scp/sftp needed). Creates remote_path if missing.
+# Extracted with -o: as root, tar would otherwise give every file the control
+# host's uid, an account of the node root's build must not trust.
 scp_dir_to_remote() {
     local_path="$1"
     remote_path="$2"
@@ -280,13 +282,13 @@ scp_dir_to_remote() {
     log_debug "Copy dir to remote (tar): $local_path -> $remote_path"
 
     if [ "$DRY_RUN" = "true" ]; then
-        echo "[DRY-RUN] tar -C '$local_path' -cf - . | ssh ${TARGET_USER}@${TARGET_HOST} 'tar -C $remote_path -xf -'"
+        echo "[DRY-RUN] tar -C '$local_path' -cf - . | ssh ${TARGET_USER}@${TARGET_HOST} 'tar -o -C $remote_path -xf -'"
         return 0
     fi
 
     # shellcheck disable=SC2086
     tar -C "$local_path" -cf - . \
-        | ssh $ssh_opts "${TARGET_USER}@${TARGET_HOST}" "mkdir -p '$remote_path' && tar -C '$remote_path' -xf -"
+        | ssh $ssh_opts "${TARGET_USER}@${TARGET_HOST}" "mkdir -p '$remote_path' && tar -o -C '$remote_path' -xf -"
 }
 
 # =============================================================================
