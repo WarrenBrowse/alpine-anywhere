@@ -97,6 +97,28 @@ Describe 'private build directory'
         End
     End
 
+    Describe 'aa_work_parent()'
+        setup() { T=$(real_tmpdir); unset AA_WORK_PARENT AA_PRIVATE_TMP; }
+        cleanup() { rm -rf "$T"; unset AA_PASSWD_FILE; }
+        Before 'setup'
+        After 'cleanup'
+
+        It 'puts a build under root'"'"'s home, where its chroot can execute what it installs'
+            # systemd mounts /run noexec: a build root there could not run
+            # its own apk (seen on a Debian 12 host, 2026-12-05).
+            printf 'root:x:0:0:root:/srv/roothome:/bin/sh\nuser:x:1000:1000::/home/user:/bin/sh\n' > "$T/passwd"
+            AA_PASSWD_FILE="$T/passwd"
+            When call aa_work_parent
+            The output should equal "/srv/roothome/.alpine-anywhere/work"
+        End
+
+        It 'uses the private namespace'"'"'s own /tmp inside it'
+            AA_PRIVATE_TMP=1
+            When call aa_work_parent
+            The output should equal "/tmp"
+        End
+    End
+
     Describe 'install_to_slot()'
         setup() {
             T=$(real_tmpdir)

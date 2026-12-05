@@ -58,7 +58,7 @@ slot_action_lock_mode() {
 # mounts (its chroot's /dev, /proc, /sys, the tmpfs itself) disappear with the
 # namespace even when the build is killed. Without unshare, or where the
 # kernel refuses a namespace, the build still runs in its private work
-# directory under /run/aa (create_work_dir).
+# directory under root's home (create_work_dir).
 AA_UNSHARE="${AA_UNSHARE:-unshare}"
 # AA_SELF: this script, as it was invoked ($0 of the main script).
 maybe_enter_private_tmp() {

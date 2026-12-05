@@ -480,14 +480,21 @@ aa_path_mode() {
     echo "$m"
 }
 
+# Home directory of uid 0 (the passwd file is overridable for tests).
+aa_root_home() {
+    local h
+    h=$(awk -F: '$3 == 0 { print $6; exit }' "${AA_PASSWD_FILE:-/etc/passwd}" 2>/dev/null) || h=""
+    echo "${h:-/root}"
+}
+
 # Parent of a root build's work directory. In the private mount namespace an
 # upgrade runs in (maybe_enter_private_tmp), /tmp is that namespace's own 0700
-# tmpfs; elsewhere /run/aa, root's 0700 directory that also holds the boot
-# partition lock.
+# tmpfs; elsewhere a 0700 directory under root's home. Not /run: systemd
+# mounts it noexec, and the build root must run its own apk.
 aa_work_parent() {
     if [ -n "${AA_WORK_PARENT:-}" ]; then echo "$AA_WORK_PARENT"
     elif [ "${AA_PRIVATE_TMP:-}" = 1 ]; then echo /tmp
-    else echo /run/aa; fi
+    else echo "$(aa_root_home)/.alpine-anywhere/work"; fi
 }
 
 # Die unless DIR is a directory, not a link, owned by us, mode 0700.

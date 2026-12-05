@@ -108,7 +108,8 @@ deadline) and never beside another `aa` command.
 
 A root build stages what it later trusts (the kernel and initramfs it copies
 to the boot partition, the slot image, the captured SSH host keys) in one
-directory it creates with `mktemp` under a root-only (0700) parent, `/run/aa`.
+directory it creates with `mktemp` under a root-only (0700) parent,
+`~root/.alpine-anywhere/work` (not `/run`, which systemd mounts `noexec`).
 `aa upgrade --local` first re-executes itself in a private mount namespace
 whose `/tmp` is a fresh root-only tmpfs, and builds there: the build's chroot
 mounts and its files disappear with the namespace, even when it is killed.
