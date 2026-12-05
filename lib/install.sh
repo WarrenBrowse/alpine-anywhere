@@ -1102,9 +1102,21 @@ EOF
 
 # Locate the alpine-anywhere CLI source base dir (control-host deploy or repo).
 _aa_cli_src() {
-    if [ -f "${INSTALL_BASE_DIR}/alpine-anywhere" ]; then echo "${INSTALL_BASE_DIR}"
-    elif [ -f "${SCRIPT_DIR}/alpine-anywhere" ]; then echo "${SCRIPT_DIR}"
+    if [ -f "${INSTALL_BASE_DIR}/alpine-anywhere" ]; then echo "${INSTALL_BASE_DIR}/alpine-anywhere"
+    elif [ -f "${SCRIPT_DIR}/alpine-anywhere" ]; then echo "${SCRIPT_DIR}/alpine-anywhere"
+    # Installed: `aa upgrade --local` on a node runs /usr/local/bin/aa with its
+    # modules in LIB_DIR and no source tree anywhere. It bakes itself, or the
+    # slot it builds would carry no aa.
+    elif [ -f "${SCRIPT_DIR}/aa" ] && [ -f "${LIB_DIR:-}/common.sh" ]; then echo "${SCRIPT_DIR}/aa"
     else return 1; fi
+}
+
+# The module directory that goes with _aa_cli_src's script.
+_aa_cli_lib() {
+    case "$1" in
+        */alpine-anywhere) echo "${1%/alpine-anywhere}/lib" ;;
+        *) echo "${LIB_DIR}" ;;
+    esac
 }
 
 # Install the full alpine-anywhere tool into $root, exposed as the `aa` command,
@@ -1115,11 +1127,19 @@ _aa_cli_src() {
 #   /usr/local/lib/aa/*.sh - the library modules it sources.
 AA_LIB_DIR="/usr/local/lib/aa"
 install_aa_cli() {
-    local root="$1" srcbase
-    srcbase=$(_aa_cli_src) || return 1
+    local root="$1" srcscript srclib srcbase
+    srcscript=$(_aa_cli_src) || return 1
+    srclib=$(_aa_cli_lib "$srcscript")
+    srcbase=$(dirname "$srcscript")
     mkdir -p "${root}${AA_LIB_DIR}" "${root}/usr/local/bin"
-    cp "${srcbase}"/lib/*.sh "${root}${AA_LIB_DIR}/"
-    cp "${srcbase}/alpine-anywhere" "${root}/usr/local/bin/aa"
+    cp "${srclib}"/*.sh "${root}${AA_LIB_DIR}/"
+    # The initramfs payloads (boot guard, PARTUUID resolver, verity opener):
+    # an installed aa wraps the next slot's initramfs from these copies.
+    if [ -d "${srclib}/initramfs" ]; then
+        mkdir -p "${root}${AA_LIB_DIR}/initramfs"
+        cp "${srclib}"/initramfs/* "${root}${AA_LIB_DIR}/initramfs/"
+    fi
+    cp "$srcscript" "${root}/usr/local/bin/aa"
     # Stamp the exact build version into the baked CLI: on a node there is no git
     # repo, so `aa --version` would otherwise only ever report the fallback
     # constant. Prefer the version propagated from the control host
@@ -1593,6 +1613,7 @@ wrap_boot_initramfs() {
         "${SCRIPT_DIR}/lib/initramfs/init.aa" \
         "${INSTALL_LIB_DIR}/initramfs/init.aa" \
         "${INSTALL_BASE_DIR}/lib/initramfs/init.aa" \
+        "${LIB_DIR:-}/initramfs/init.aa" \
         "/boot/alpine-anywhere/lib/initramfs/init.aa"; do
         [ -f "$cand" ] && { init_aa_src="$cand"; break; }
     done
@@ -1636,6 +1657,7 @@ wrap_boot_initramfs() {
             "${SCRIPT_DIR}/lib/initramfs/aa-resolve-root" \
             "${INSTALL_LIB_DIR}/initramfs/aa-resolve-root" \
             "${INSTALL_BASE_DIR}/lib/initramfs/aa-resolve-root" \
+            "${LIB_DIR:-}/initramfs/aa-resolve-root" \
             "/boot/alpine-anywhere/lib/initramfs/aa-resolve-root"; do
             [ -f "$cand" ] && { rr_src="$cand"; break; }
         done
@@ -1701,6 +1723,7 @@ wrap_boot_initramfs() {
             "${SCRIPT_DIR}/lib/initramfs/aa-verity-open" \
             "${INSTALL_LIB_DIR}/initramfs/aa-verity-open" \
             "${INSTALL_BASE_DIR}/lib/initramfs/aa-verity-open" \
+            "${LIB_DIR:-}/initramfs/aa-verity-open" \
             "/boot/alpine-anywhere/lib/initramfs/aa-verity-open"; do
             [ -f "$cand" ] && { vopen_src="$cand"; break; }
         done

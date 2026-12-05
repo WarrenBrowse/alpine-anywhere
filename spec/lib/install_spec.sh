@@ -400,6 +400,41 @@ exit 0'
             The stderr should be defined
         End
 
+        It 'bakes the initramfs payloads, so the installed aa can build a slot'
+            # A slot built on the node by `aa upgrade --local` wraps its
+            # initramfs from the installed copy: without these files the build
+            # stops at wrap_boot_initramfs.
+            When call bake_management_tools "$ROOT"
+            The path "$ROOT/usr/local/lib/aa/initramfs/init.aa" should be exist
+            The path "$ROOT/usr/local/lib/aa/initramfs/aa-resolve-root" should be exist
+            The path "$ROOT/usr/local/lib/aa/initramfs/aa-verity-open" should be exist
+            The stderr should be defined
+        End
+
+        # The installed layout of a node: /usr/local/bin/aa, its modules and
+        # initramfs payloads under /usr/local/lib/aa, no source tree anywhere.
+        bake_from_installed() {
+            INST=$(mktemp -d)
+            mkdir -p "$INST/bin" "$INST/lib/initramfs"
+            cp "$PWD/alpine-anywhere" "$INST/bin/aa"
+            cp "$PWD"/lib/*.sh "$INST/lib/"
+            cp "$PWD"/lib/initramfs/* "$INST/lib/initramfs/"
+            SCRIPT_DIR="$INST/bin"; LIB_DIR="$INST/lib"; INSTALL_BASE_DIR=""
+            bake_management_tools "$ROOT" 2>&1
+            [ -f "$ROOT/usr/local/bin/aa" ] && echo "BAKED_CLI"
+            [ -f "$ROOT/usr/local/lib/aa/upgrade.sh" ] && echo "BAKED_LIBS"
+            [ -f "$ROOT/usr/local/lib/aa/initramfs/init.aa" ] && echo "BAKED_GUARD"
+            rm -rf "$INST"
+        }
+
+        It 'bakes itself into the next slot when it runs installed, with no source tree'
+            When call bake_from_installed
+            The output should include "BAKED_CLI"
+            The output should include "BAKED_LIBS"
+            The output should include "BAKED_GUARD"
+            The output should not include "aa CLI source not found"
+        End
+
         It 'fails the image build when the image has no flock'
             # Without flock every aa command but verify refuses on the node,
             # and the boot partition lock is gone on every node of the image.
@@ -666,9 +701,31 @@ exit 0'
         # guard-less, PARTUUID-unresolvable (i.e. unbootable) slot.
         wrap_missing_src() {
             SCRIPT_DIR=$(mktemp -d)        # contains no lib/initramfs
-            INSTALL_LIB_DIR=""; INSTALL_BASE_DIR=""
+            INSTALL_LIB_DIR=""; INSTALL_BASE_DIR=""; LIB_DIR=""
             wrap_boot_initramfs "$WD/initramfs"
         }
+
+        # `aa upgrade --local` on a node: no source tree, the payloads sit in
+        # the installed library directory.
+        wrap_from_installed() {
+            SCRIPT_DIR=$(mktemp -d)        # /usr/local/bin: no lib/ beside it
+            INSTALL_LIB_DIR=""; INSTALL_BASE_DIR=""
+            LIB_DIR=$(mktemp -d)
+            mkdir -p "$LIB_DIR/initramfs"
+            cp "$PWD"/lib/initramfs/* "$LIB_DIR/initramfs/"
+            wrap_boot_initramfs "$WD/initramfs" >/dev/null 2>&1 || echo "WRAP_FAILED"
+            mkdir -p "$WD/out"
+            ( cd "$WD/out" && gzip -dc "$WD/initramfs" | cpio -idm 2>/dev/null )
+            [ -x "$WD/out/sbin/init.aa" ] && echo "HAS_GUARD_FILE"
+            rm -rf "$SCRIPT_DIR" "$LIB_DIR"
+        }
+
+        It 'takes the boot guard from the installed library directory'
+            command -v cpio >/dev/null 2>&1 || Skip "cpio not available"
+            When call wrap_from_installed
+            The output should not include "WRAP_FAILED"
+            The output should include "HAS_GUARD_FILE"
+        End
 
         It 'fails loudly when the init.aa boot-guard source is missing'
             command -v cpio >/dev/null 2>&1 || Skip "cpio not available"
