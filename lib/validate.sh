@@ -48,6 +48,11 @@ validate_safe_inputs() {
     case "$SSH_PORT" in
         ''|*[!0-9]*) die "SSH port must be numeric: '$SSH_PORT'" ;;
     esac
+    # Compared with what ssh-keygen -l prints: any other form can only mismatch.
+    if [ -n "$FIRST_CONTACT_FINGERPRINT" ]; then
+        printf '%s\n' "$FIRST_CONTACT_FINGERPRINT" | grep -qE '^SHA256:[A-Za-z0-9+/]{43}$' \
+            || die "--first-contact-fingerprint must be SHA256:<43 base64 characters>, as ssh-keygen -l prints it: '$FIRST_CONTACT_FINGERPRINT'"
+    fi
     # TARGET_DISK, when set, must look like a device path
     if [ -n "$TARGET_DISK" ]; then
         case "$TARGET_DISK" in

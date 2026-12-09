@@ -320,6 +320,10 @@ run_remote_ab_install() {
     log_step "Step 3/4: Root access verification"
     check_root_access
 
+    # The installed system's host key: decided here and pinned in the caller's
+    # known_hosts before the pivot, so the reconnect below is checked.
+    prepare_installed_host_key
+
     log_step "Step 4/4: Deploying to remote"
     deploy_scripts_to_remote
 

@@ -71,5 +71,20 @@ Describe 'validate.sh'
             When call validate_safe_inputs
             The status should be success
         End
+
+        # The value is compared with what ssh-keygen prints: anything that is
+        # not a SHA256 fingerprint can only ever mismatch, so say so up front.
+        It 'rejects a first-contact fingerprint that is not SHA256:<43 base64>'
+            BeforeRun 'SSH_PORT=22; FIRST_CONTACT_FINGERPRINT=MD5:aa:bb'
+            When run validate_safe_inputs
+            The status should be failure
+            The stderr should include "SHA256:"
+        End
+
+        It 'accepts a SHA256 first-contact fingerprint'
+            BeforeCall 'FIRST_CONTACT_FINGERPRINT=SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s'
+            When call validate_safe_inputs
+            The status should be success
+        End
     End
 End

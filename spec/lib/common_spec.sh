@@ -223,6 +223,16 @@ Describe 'common.sh'
             The variable UPGRADE_MODE should equal "true"
         End
 
+        It 'parses --first-contact-fingerprint'
+            When call parse_arguments --first-contact-fingerprint SHA256:abc root@h
+            The variable FIRST_CONTACT_FINGERPRINT should equal "SHA256:abc"
+        End
+
+        It 'parses --first-contact-fingerprint= format'
+            When call parse_arguments --first-contact-fingerprint=SHA256:abc root@h
+            The variable FIRST_CONTACT_FINGERPRINT should equal "SHA256:abc"
+        End
+
         It 'parses combined install options'
             When call parse_arguments --install --overlay /dev/sda3 --slot B --local
             The variable INSTALL_MODE should equal "true"

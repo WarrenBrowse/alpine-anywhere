@@ -33,14 +33,17 @@ architecture):
 ## Usage
 
 ```sh
-# Install an immutable A/B system onto a remote server (repartitions the disk)
-alpine-anywhere --install --hardened root@server
+# Install an immutable A/B system onto a remote server (repartitions the disk).
+# First contact: the fingerprint of the server's host key, read out of band
+# (provider console or API); the installed system's key lands in hosts.known.
+alpine-anywhere --install --hardened --known-hosts hosts.known \
+    --first-contact-fingerprint SHA256:... root@server
 
 # Temporary RAM-only Alpine (reverts on reboot)
-alpine-anywhere root@server
+alpine-anywhere --known-hosts hosts.known root@server
 
 # Atomic A/B upgrade of an already-installed system (no reboot; operator reboots later)
-alpine-anywhere upgrade root@server
+alpine-anywhere upgrade --known-hosts hosts.known root@server
 
 # On the installed device (or `<subcommand> user@host` to run it remotely):
 aa status          # active slot + per-slot metadata
@@ -52,6 +55,26 @@ aa --version       # print the git describe of the installed build
 ```
 
 Run `alpine-anywhere --help` for the full option list.
+
+### Host keys: checked, never learned
+
+Every ssh to the target runs with `StrictHostKeyChecking=yes`. A remote command
+refuses to start without one of:
+
+- `--known-hosts FILE` holding the target's key (under `host`, or `[host]:port`
+  off port 22);
+- `--first-contact-fingerprint SHA256:...`, the target's host key fingerprint
+  read out of band. The scanned keys are compared with it before any login, and
+  only the matching one is accepted, from a private file of the run (the
+  caller's `--known-hosts` never receives a rescue system's key). `ssh-keyscan`
+  connects directly, so a session through `AA_SSH_EXTRA_OPTS` (`-J`) is refused.
+
+An install decides the new system's identity on the control host before the
+pivot: an ed25519 key generated in the run's work directory (or the keys of
+`--ssh-host-keys`), baked into the image, its public half appended to the
+`--known-hosts` file. The reconnect to the installed system is then checked
+like any other connection. Without `--known-hosts` the key goes to the run's
+private file and its fingerprint is printed to be recorded.
 
 ### Rollback semantics
 

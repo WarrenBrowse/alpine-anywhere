@@ -31,16 +31,112 @@ close_ssh_multiplexing() {
 }
 
 # Host-key verification options, shared by all three builders so they can never
-# drift apart. With --known-hosts/--ssh-fingerprint we enforce a pinned key
-# (StrictHostKeyChecking=yes against a dedicated file); otherwise we keep TOFU
-# (accept-new) but the pinned fingerprint is printed once so the operator can
-# detect a changed key (see announce_pinned_fingerprint).
+# drift apart. Every connection is checked (StrictHostKeyChecking=yes): against
+# the caller's --known-hosts file, and for a first contact against the single
+# scanned key that matched --first-contact-fingerprint (a private file passed
+# as GlobalKnownHostsFile, so the caller's file never receives a rescue
+# system's key). A key learned on first sight (accept-new) is whatever answered
+# first, a man in the middle included, so that mode is gone; see
+# require_host_key_policy for the refusal and its two ways out.
 _ssh_hostkey_opts() {
-    if [ -n "$SSH_KNOWN_HOSTS" ]; then
-        echo "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$SSH_KNOWN_HOSTS"
+    _sho="-o StrictHostKeyChecking=yes"
+    [ -n "$SSH_KNOWN_HOSTS" ] && _sho="$_sho -o UserKnownHostsFile=$SSH_KNOWN_HOSTS"
+    [ -n "${AA_FIRST_CONTACT_KNOWN_HOSTS:-}" ] && _sho="$_sho -o GlobalKnownHostsFile=$AA_FIRST_CONTACT_KNOWN_HOSTS"
+    echo "$_sho"
+}
+
+# The name known_hosts files the target under: bare on port 22, [host]:port
+# otherwise (what ssh looks up, and what ssh-keyscan prints).
+known_hosts_name() {
+    if [ "$SSH_PORT" = "22" ]; then
+        echo "$TARGET_HOST"
     else
-        echo "-o StrictHostKeyChecking=accept-new"
+        echo "[$TARGET_HOST]:$SSH_PORT"
     fi
+}
+
+# Refuse to connect without something to check the target's host key against.
+# Two ways out: a known_hosts file that holds the target's key, or the key's
+# SHA256 fingerprint read out of band for a first contact.
+require_host_key_policy() {
+    [ -n "$FIRST_CONTACT_FINGERPRINT" ] && return 0
+    if [ -z "$SSH_KNOWN_HOSTS" ]; then
+        die "No host key to check ${TARGET_HOST} against, and alpine-anywhere no longer trusts a key on first use. Pass --known-hosts FILE holding its key, or --first-contact-fingerprint SHA256:... read out of band (provider console or API)."
+    fi
+    if ! ssh-keygen -F "$(known_hosts_name)" -f "$SSH_KNOWN_HOSTS" >/dev/null 2>&1; then
+        die "${SSH_KNOWN_HOSTS} holds no key for $(known_hosts_name). Add it, or pass --first-contact-fingerprint SHA256:... read out of band (provider console or API)."
+    fi
+}
+
+# First contact: scan the target's host keys and keep the one whose SHA256
+# fingerprint is exactly --first-contact-fingerprint, in a private file the
+# connection options then check against. Nothing logs in before that match.
+# ssh-keyscan connects directly: it cannot use AA_SSH_EXTRA_OPTS (a -J jump),
+# so a jumped session is refused rather than scanned from the wrong place.
+establish_first_contact() {
+    [ -n "$FIRST_CONTACT_FINGERPRINT" ] || return 0
+    if [ -n "${AA_SSH_EXTRA_OPTS:-}" ]; then
+        die "--first-contact-fingerprint reads the host key with ssh-keyscan, which cannot use AA_SSH_EXTRA_OPTS (${AA_SSH_EXTRA_OPTS}). Run from a host that reaches ${TARGET_HOST} directly, or pass --known-hosts with its key."
+    fi
+    command_exists ssh-keyscan && command_exists ssh-keygen \
+        || die "ssh-keyscan and ssh-keygen are needed for --first-contact-fingerprint"
+    _efc_keys=$(ssh-keyscan -p "$SSH_PORT" -T 10 "$TARGET_HOST" 2>/dev/null) || true
+    [ -n "$_efc_keys" ] || die "Could not read the host keys of $(known_hosts_name) for --first-contact-fingerprint"
+    _efc_file=$( umask 077; mktemp "${TMPDIR:-/tmp}/aa-first-contact.XXXXXX" ) \
+        || die "Cannot create the first-contact known_hosts file"
+    while IFS= read -r _efc_line; do
+        case "$_efc_line" in ''|'#'*) continue ;; esac
+        _efc_fp=$(printf '%s\n' "$_efc_line" | ssh-keygen -lf - 2>/dev/null | awk '{print $2}')
+        [ "$_efc_fp" = "$FIRST_CONTACT_FINGERPRINT" ] && printf '%s\n' "$_efc_line" >> "$_efc_file"
+    done <<EOF
+$_efc_keys
+EOF
+    if [ ! -s "$_efc_file" ]; then
+        rm -f "$_efc_file"
+        log_error "Host keys offered by $(known_hosts_name):"
+        printf '%s\n' "$_efc_keys" | ssh-keygen -lf - >&2 2>/dev/null || true
+        die "Host-key fingerprint mismatch for ${TARGET_HOST}: none of its keys is ${FIRST_CONTACT_FINGERPRINT}. Aborting before any login."
+    fi
+    AA_FIRST_CONTACT_KNOWN_HOSTS="$_efc_file"
+    log_info "First contact with $(known_hosts_name): host key matches the out-of-band fingerprint"
+}
+
+# The installed system's SSH identity, decided on this control host BEFORE the
+# pivot so that the first connection to the new system is checked rather than
+# learned. Without --ssh-host-keys, an ed25519 key is generated here (WORK_DIR,
+# 0700, wiped with it at exit) and baked into the image through the
+# --ssh-host-keys path; with it, the given keys are baked. Either way their
+# public halves are appended to the caller's --known-hosts file (append only:
+# the caller's lines are never rewritten). Without --known-hosts they go to the
+# first-contact file of this run, and the operator is told to record them.
+prepare_installed_host_key() {
+    _pih_kh="${SSH_KNOWN_HOSTS:-$AA_FIRST_CONTACT_KNOWN_HOSTS}"
+    [ -n "$_pih_kh" ] || die "No known_hosts file to pin the installed system's host key in"
+    if [ -z "$SSH_HOST_KEY_DIR" ]; then
+        _pih_dir="${WORK_DIR}/control-host-keys"
+        ( umask 077; mkdir "$_pih_dir" ) || die "Cannot create ${_pih_dir} for the installed system's host key"
+        ssh-keygen -q -t ed25519 -N '' -C "$(known_hosts_name)" -f "${_pih_dir}/ssh_host_ed25519_key" \
+            || die "Cannot generate the installed system's host key"
+        SSH_HOST_KEY_DIR="$_pih_dir"
+        log_info "SSH identity: ed25519 host key generated on this control host"
+    else
+        log_info "SSH identity: the keys given with --ssh-host-keys"
+    fi
+    for _pih_pub in "$SSH_HOST_KEY_DIR"/ssh_host_*_key.pub; do
+        [ -f "$_pih_pub" ] || continue
+        _pih_line="$(known_hosts_name) $(cut -d' ' -f1,2 "$_pih_pub")"
+        _pih_fp=$(ssh-keygen -lf "$_pih_pub" 2>/dev/null | awk '{print $2}')
+        if [ "$DRY_RUN" = "true" ]; then
+            log_info "[DRY-RUN] would pin the installed system's key ${_pih_fp} in ${_pih_kh}"
+            continue
+        fi
+        grep -qxF "$_pih_line" "$_pih_kh" 2>/dev/null \
+            || printf '%s\n' "$_pih_line" >> "$_pih_kh" \
+            || die "Cannot write the installed system's host key to ${_pih_kh}"
+        log_info "Installed system's host key ${_pih_fp} pinned in ${_pih_kh}"
+        [ -n "$SSH_KNOWN_HOSTS" ] \
+            || log_warn "No --known-hosts: record ${_pih_fp}, it is the installed system's host key and this run's file goes at exit"
+    done
 }
 
 # Build SSH options as a string (bash 3 compatible) - batch mode
@@ -298,6 +394,11 @@ scp_dir_to_remote() {
 # Test SSH connection
 test_ssh_connection() {
     log_step "Testing SSH connection to ${TARGET_USER}@${TARGET_HOST}..."
+
+    # The first ssh of every remote flow: decide what the host key is checked
+    # against before anything connects.
+    require_host_key_policy
+    establish_first_contact
 
     ssh_opts=$(_ssh_opts_no_batch)
 

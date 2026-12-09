@@ -22,6 +22,11 @@ SSH_PORT="${SSH_PORT:-22}"
 SSH_IDENTITY="${SSH_IDENTITY:-}"
 SSH_KNOWN_HOSTS="${SSH_KNOWN_HOSTS:-}"    # Pinned known_hosts file (enforces StrictHostKeyChecking=yes)
 SSH_FINGERPRINT="${SSH_FINGERPRINT:-}"    # Expected host-key fingerprint (out-of-band pin)
+# SHA256 fingerprint of the target's host key, read out of band (provider
+# console or API), for a target no known_hosts file holds yet: the scanned key
+# that matches it is the only one the first connection accepts.
+FIRST_CONTACT_FINGERPRINT="${FIRST_CONTACT_FINGERPRINT:-}"
+AA_FIRST_CONTACT_KNOWN_HOSTS=""           # Private file holding that matched key (set by establish_first_contact)
 DRY_RUN="${DRY_RUN:-false}"
 VERBOSE="${VERBOSE:-false}"
 FORCE="${FORCE:-false}"
@@ -666,6 +671,7 @@ cleanup() {
         log_debug "Cleaning up work directory: $WORK_DIR"
         aa_remove_work_dir "$WORK_DIR"
     fi
+    [ -z "$AA_FIRST_CONTACT_KNOWN_HOSTS" ] || rm -f "$AA_FIRST_CONTACT_KNOWN_HOSTS"
     exit $exit_code
 }
 
@@ -839,8 +845,16 @@ Options:
                                    kernel published in your own apk repo.
   -p, --port PORT                SSH port (default: 22)
   -i, --identity FILE            SSH private key file
-  --known-hosts FILE             Pin the target's host key via this known_hosts
-                                   file (enforces StrictHostKeyChecking=yes)
+  --known-hosts FILE             known_hosts file holding the target's host key
+                                   (StrictHostKeyChecking=yes). An install appends
+                                   the installed system's key to it before the
+                                   pivot. Required unless the next option is given:
+                                   no key is ever trusted on first use.
+  --first-contact-fingerprint FP SHA256 fingerprint of the target's host key read
+                                   out of band (provider console or API), for a
+                                   first contact: the scanned key must match it
+                                   before any login. Needs a direct path to the
+                                   target (no AA_SSH_EXTRA_OPTS jump).
   --ssh-fingerprint FP           Expected host-key fingerprint; abort on mismatch
                                    (out-of-band MITM defence)
   -n, --dry-run                  Show what would be done without executing
@@ -1113,6 +1127,14 @@ parse_arguments() {
                 ;;
             --ssh-fingerprint=*)
                 SSH_FINGERPRINT="${1#*=}"
+                shift
+                ;;
+            --first-contact-fingerprint)
+                FIRST_CONTACT_FINGERPRINT="$2"
+                shift 2
+                ;;
+            --first-contact-fingerprint=*)
+                FIRST_CONTACT_FINGERPRINT="${1#*=}"
                 shift
                 ;;
             --kernel-pkg)
