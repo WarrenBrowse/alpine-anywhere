@@ -28,7 +28,7 @@ jobs:
   lint:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install shellcheck + shellspec
         # A pinned release checked against its digest: the upstream installer
         # URL serves whatever shellspec's master branch holds at run time.
@@ -67,7 +67,7 @@ jobs:
       AA_VM_RAM_MB: "2048"
       AA_VM_DISK_GB: "6"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Open /dev/kvm to the runner user
         # The hosted image has /dev/kvm but only root and the kvm group may open
