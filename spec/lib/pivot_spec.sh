@@ -178,6 +178,48 @@ Describe 'pivot.sh'
         End
     End
 
+    Describe 'generate_pivot_init() and the data passphrase'
+        # The data partition is formatted after the pivot by --install-continue,
+        # which reads nothing but the pivot environment. A passphrase staged on
+        # the source system and never carried across left the RAM installer to
+        # stop on "LUKS key material not found" with the disk already
+        # repartitioned, on a box with nobody at the console.
+        stage_and_report() {
+            run_privileged() { "$@"; }
+            PIVOT_DIR=$(mktemp -d)
+            mkdir -p "$PIVOT_DIR/sbin"
+            src=$(mktemp -d)
+            SCRIPT_DIR="$src"; INSTALL_BASE_DIR="$src"; INSTALL_CACHE_DIR="$src"
+            INSTALL_MODE=false; CUSTOM_SCRIPT=; CUSTOM_FILES=; SSH_HOST_KEY_DIR=
+            DATA_KEYFILE=
+            if [ "$1" = staged ]; then
+                DATA_KEYFILE="$src/aa-data.key"
+                printf 'passphrase-bytes' > "$DATA_KEYFILE"
+            fi
+            generate_pivot_init >/dev/null 2>&1
+            k="$PIVOT_DIR/root/.local/share/alpine-anywhere/aa-data.key"
+            if [ -f "$k" ]; then
+                echo "carried=$(cat "$k") mode=$(stat -c %a "$k" 2>/dev/null || stat -f %Lp "$k")"
+            fi
+            grep '^DATA_KEYFILE=' "$PIVOT_DIR/etc/alpine-anywhere/config.env"
+            if [ -n "$DATA_KEYFILE" ] && [ -e "$DATA_KEYFILE" ]; then echo "source left behind"; fi
+            rm -rf "$PIVOT_DIR" "$src"
+            return 0
+        }
+
+        It 'carries the staged passphrase into the pivot environment, root-only, and names it in config.env'
+            When call stage_and_report staged
+            The line 1 of output should equal "carried=passphrase-bytes mode=600"
+            The line 2 of output should equal 'DATA_KEYFILE="/root/.local/share/alpine-anywhere/aa-data.key"'
+            The output should not include "source left behind"
+        End
+
+        It 'names no key file when the control host staged none'
+            When call stage_and_report none
+            The output should equal 'DATA_KEYFILE=""'
+        End
+    End
+
     Describe '_pack_installer_img()'
         # Regression: the pack used `set -o pipefail`, a FATAL error under dash
         # (Debian/Ubuntu /bin/sh) that aborted the whole `sh -c` before the cpio

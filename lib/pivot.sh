@@ -302,10 +302,27 @@ EOF
         hostkeys_dest="${pivot_aa}/host-keys"
         log_info "SSH host keys staged for pivoted build"
     fi
+    # The LUKS passphrase the control host staged for an ssh or passphrase
+    # unlock (stage_data_passphrase). format_data_partition runs after the
+    # pivot and reads nothing else, so the bytes go into the pivot environment
+    # (RAM; a reboot installer carries them in its image until the install
+    # reformats the boot partition), the source copy goes at once, and
+    # format_data_partition shreds the carried one.
+    local keyfile_dest=""
+    if [ -n "${DATA_KEYFILE:-}" ] && [ -f "$DATA_KEYFILE" ]; then
+        ( umask 077; run_privileged cp "$DATA_KEYFILE" "${aa_dest}/aa-data.key" ) \
+            || die "Cannot stage the data passphrase for the pivoted install"
+        run_privileged chmod 600 "${aa_dest}/aa-data.key"
+        keyfile_dest="${pivot_aa}/aa-data.key"
+        if command_exists shred; then run_privileged shred -u "$DATA_KEYFILE" 2>/dev/null || true; fi
+        run_privileged rm -f "$DATA_KEYFILE"
+        log_info "Data passphrase staged for the pivoted install"
+    fi
     run_privileged tee -a "${PIVOT_DIR}/etc/alpine-anywhere/config.env" > /dev/null << EOF
 CUSTOM_SCRIPT="${custom_dest}"
 CUSTOM_FILES="${customfiles_dest}"
 SSH_HOST_KEY_DIR="${hostkeys_dest}"
+DATA_KEYFILE="${keyfile_dest}"
 EOF
 
     # === FAKEINIT (marcan approach) ===
