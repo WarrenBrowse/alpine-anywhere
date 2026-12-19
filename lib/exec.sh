@@ -251,11 +251,15 @@ run_on_remote() {
 # udhcpc is the client of every Alpine source, alpine-anywhere installs
 # included. Read as static, a provider lease (a /32 with the gateway outside
 # it) is replayed by the pivot without the on-link route, IPv4 never comes
-# back, and the network gate leaves the box in the RAM environment.
+# back, and the network gate leaves the box in the RAM environment. The
+# kernel comm is read directly: busybox `pgrep -x` compares argv0
+# (/sbin/udhcpc) and never matches.
 source_uses_dhcp() {
     local c
-    for c in dhclient dhcpcd udhcpc; do
-        pgrep -x "$c" >/dev/null 2>&1 && return 0
+    for c in "${AA_PROC:-/proc}"/[0-9]*/comm; do
+        case "$(cat "$c" 2>/dev/null)" in
+            dhclient|dhcpcd|udhcpc) return 0 ;;
+        esac
     done
     ip -4 route show default 2>/dev/null | grep -q ' proto dhcp'
 }

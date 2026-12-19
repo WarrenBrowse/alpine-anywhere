@@ -300,30 +300,42 @@ Describe 'network.sh'
         # gate kept the reinstall from ever starting.
         Include lib/exec.sh
         no_proto_route() { echo "default via 172.31.1.1 dev eth0 metric 202"; }
+        # A /proc of an Alpine host: busybox applets carry their applet name
+        # as comm, their argv0 is the full path.
+        setup() {
+            AA_PROC=$(mktemp -d)
+            for p in 1:s6-svscan 812:dropbear 2355:crond; do
+                mkdir -p "$AA_PROC/${p%%:*}"; echo "${p#*:}" > "$AA_PROC/${p%%:*}/comm"
+            done
+            mkdir -p "$AA_PROC/self" "$AA_PROC/sys"
+        }
+        cleanup() { rm -rf "$AA_PROC"; unset AA_PROC; }
+        Before 'setup'
+        After 'cleanup'
+        running() { mkdir -p "$AA_PROC/$1"; echo "$2" > "$AA_PROC/$1/comm"; printf '/sbin/%s\0-b\0' "$2" > "$AA_PROC/$1/cmdline"; }
 
         It 'reads a running udhcpc as DHCP'
-            pgrep() { [ "$2" = udhcpc ]; }
+            running 2356 udhcpc
             ip() { no_proto_route; }
             When call source_uses_dhcp
             The status should be success
         End
 
         It 'reads a default route installed by a DHCP client as DHCP'
-            pgrep() { return 1; }
             ip() { echo "default via 172.31.1.1 dev eth0 proto dhcp src 10.0.0.2 metric 100"; }
             When call source_uses_dhcp
             The status should be success
         End
 
         It 'still reads dhclient as DHCP'
-            pgrep() { [ "$2" = dhclient ]; }
+            running 640 dhclient
             ip() { no_proto_route; }
             When call source_uses_dhcp
             The status should be success
         End
 
         It 'reads a host with no DHCP client and a static default route as static'
-            pgrep() { return 1; }
+            running 2356 udhcpc6
             ip() { no_proto_route; }
             When call source_uses_dhcp
             The status should be failure
