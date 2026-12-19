@@ -61,6 +61,28 @@ Describe 's6 init'
         End
     End
 
+    Describe 'install_s6_network_up()'
+        render() {
+            hd=$(mktemp -d)
+            DETECTED_INTERFACE=eno2; DETECTED_MAC=ac:1f:6b:85:55:cb
+            install_s6_network_up "$hd"
+            cat "$hd/network-up"
+            rm -rf "$hd"
+        }
+
+        # The image runs mdev names, so the detected eno2 is eth1 at boot. A
+        # fixed 3 s carrier wait then took the unplugged first port of a
+        # two-port server, and the box booted unreachable.
+        It 'bakes the detected MAC and resolves the port through nic.sh'
+            When call render
+            The output should include 'AA_NET_IF="eno2"'
+            The output should include 'AA_NET_MAC="ac:1f:6b:85:55:cb"'
+            The output should include '. /usr/local/lib/aa/nic.sh'
+            The output should include 'aa_pick_nic "$AA_NET_IF" "$AA_NET_MAC"'
+            The output should not include "sleep 3"
+        End
+    End
+
     Describe 'boot-time mounts'
         # Regression guard: dockerd cannot start without a cgroup hierarchy, and
         # only mounts-up provides one on the s6 path (OpenRC has its own service).

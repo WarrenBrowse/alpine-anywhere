@@ -86,6 +86,7 @@ unset _aa_arg
 . "${LIB_DIR}/common.sh"
 . "${LIB_DIR}/ssh.sh"
 . "${LIB_DIR}/exec.sh"
+. "${LIB_DIR}/nic.sh"
 . "${LIB_DIR}/network.sh"
 . "${LIB_DIR}/download.sh"
 . "${LIB_DIR}/apkovl.sh"

@@ -273,6 +273,11 @@ detect_local_network() {
         die "Could not detect default network interface"
     fi
     log_info "Detected interface: $DETECTED_INTERFACE"
+    # The name is this kernel's: the RAM installer and the installed image
+    # rename the port (eno2 becomes eth1), so they find it by this address.
+    # Consumed cross-file (pivot.sh / init_s6.sh), invisible to shellcheck.
+    # shellcheck disable=SC2034
+    DETECTED_MAC=$(aa_nic_mac "$DETECTED_INTERFACE" "${AA_SYSFS_NET:-/sys/class/net}")
 
     # IP address
     local ip_info

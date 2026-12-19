@@ -342,4 +342,36 @@ Describe 'network.sh'
         End
     End
 
+    Describe 'detect_local_network() and the port address'
+        # The detected name does not survive into the RAM installer or the
+        # installed image (eno2 there is eth1), so the port is also recorded
+        # by its MAC, read where the name is still valid.
+        Include lib/exec.sh
+        Include lib/nic.sh
+        setup() {
+            AA_PROC=$(mktemp -d)
+            AA_SYSFS_NET=$(mktemp -d)
+            mkdir -p "$AA_SYSFS_NET/eno1" "$AA_SYSFS_NET/eno2"
+            echo ac:1f:6b:85:55:ca > "$AA_SYSFS_NET/eno1/address"
+            echo ac:1f:6b:85:55:cb > "$AA_SYSFS_NET/eno2/address"
+        }
+        cleanup() { rm -rf "$AA_PROC" "$AA_SYSFS_NET"; unset AA_PROC AA_SYSFS_NET; }
+        Before 'setup'
+        After 'cleanup'
+        ip() {
+            case "$*" in
+                "route show default"|"-4 route show default") echo "default via 185.247.71.217 dev eno2 onlink" ;;
+                "-4 addr show dev eno2") echo "    inet 185.247.71.218/30 brd 185.247.71.219 scope global eno2" ;;
+            esac
+        }
+        validate_safe_inputs() { :; }
+        detect_quietly() { detect_local_network >/dev/null 2>&1; }
+
+        It 'records the MAC of the interface carrying the default route'
+            When call detect_quietly
+            The variable DETECTED_INTERFACE should equal eno2
+            The variable DETECTED_MAC should equal ac:1f:6b:85:55:cb
+        End
+    End
+
 End

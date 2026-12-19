@@ -201,6 +201,7 @@ generate_pivot_init() {
     run_privileged tee "${PIVOT_DIR}/etc/alpine-anywhere/config.env" > /dev/null << EOF
 # Network (DETECTED_* format for install functions)
 DETECTED_INTERFACE="${DETECTED_INTERFACE}"
+DETECTED_MAC="${DETECTED_MAC}"
 DETECTED_IP_ADDRESS="${DETECTED_IP_ADDRESS}"
 DETECTED_NETMASK="${DETECTED_NETMASK}"
 DETECTED_GATEWAY="${DETECTED_GATEWAY}"
@@ -216,6 +217,7 @@ NETWORK_IS_DHCP="${NETWORK_IS_DHCP}"
 
 # Fakeinit network aliases
 NETWORK_INTERFACE="${DETECTED_INTERFACE}"
+NETWORK_MAC="${DETECTED_MAC}"
 NETWORK_IP="${DETECTED_IP_ADDRESS}"
 NETWORK_NETMASK="${DETECTED_NETMASK}"
 NETWORK_GATEWAY="${DETECTED_GATEWAY}"
@@ -913,26 +915,19 @@ echo "[ram-installer] networking..."
 ifconfig lo 127.0.0.1 up 2>/dev/null || ip link set lo up 2>/dev/null || true
 # The detection host names NICs the systemd way (eno1, ens..) while this RAM
 # installer runs busybox/mdev kernel names (eth0..), so the baked name can simply
-# not exist here. Same guard the installed system already carries (init_s6.sh
-# network-up): prefer the baked name, else the port that has carrier, else the
-# first non-lo. Without it the static address lands on nothing, the mirror
-# pre-check aborts before touching the disk, and the box goes dark with no way to
-# report why: the operator sees an unreachable machine and no console output.
+# not exist here. Same resolver as the installed system's network-up (lib/nic.sh):
+# the baked name, else the port carrying the detected MAC, else the first port
+# whose carrier comes up within AA_LINK_WAIT, else the first non-lo. Without it
+# the static address lands on nothing, the mirror pre-check aborts before
+# touching the disk, and the box goes dark with no way to report why.
+AA_LINK_WAIT=${AA_LINK_WAIT:-60}
 if [ -n "$NETWORK_INTERFACE" ] && [ ! -e "/sys/class/net/$NETWORK_INTERFACE" ]; then
     echo "[ram-installer] baked interface '$NETWORK_INTERFACE' absent, resolving..."
-    for d in /sys/class/net/*; do
-        b=${d##*/}; [ "$b" = lo ] && continue
-        ip link set "$b" up 2>/dev/null || ifconfig "$b" up 2>/dev/null || true
-    done
-    sleep 3
-    NETWORK_INTERFACE=""
-    for d in /sys/class/net/*; do
-        b=${d##*/}; [ "$b" = lo ] && continue
-        [ "$(cat "$d/carrier" 2>/dev/null)" = 1 ] && { NETWORK_INTERFACE="$b"; break; }
-    done
-    [ -n "$NETWORK_INTERFACE" ] || for d in /sys/class/net/*; do
-        b=${d##*/}; [ "$b" = lo ] || { NETWORK_INTERFACE="$b"; break; }
-    done
+    # A failed `.` ends a non-interactive ash, and this shell is PID 1.
+    if [ -r /root/.local/share/alpine-anywhere/lib/nic.sh ]; then
+        . /root/.local/share/alpine-anywhere/lib/nic.sh
+        NETWORK_INTERFACE=$(aa_pick_nic "$NETWORK_INTERFACE" "$NETWORK_MAC" "$AA_LINK_WAIT")
+    fi
     echo "[ram-installer] using interface '$NETWORK_INTERFACE'"
 fi
 if [ -n "$NETWORK_INTERFACE" ]; then

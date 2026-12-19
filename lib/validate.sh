@@ -40,6 +40,7 @@ validate_safe_inputs() {
     # DETECTED_* may be empty before network detection; checked again post-detect
     assert_safe_token "detected-hostname" "$DETECTED_HOSTNAME"
     assert_safe_token "detected-interface" "$DETECTED_INTERFACE"
+    assert_safe_token "detected-mac" "$DETECTED_MAC"
     assert_safe_token "detected-ip" "$DETECTED_IP_ADDRESS"
     assert_safe_token "detected-netmask" "$DETECTED_NETMASK"
     assert_safe_token "detected-gateway" "$DETECTED_GATEWAY"

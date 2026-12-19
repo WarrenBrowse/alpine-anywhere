@@ -176,6 +176,38 @@ Describe 'pivot.sh'
             The output should include "/sys/class/net"
             The output should include "carrier"
         End
+
+        # se-sto-pdem1, 2026-12-19: the cabled port was the second one, no
+        # link had carrier 3 s after being raised, and the installer took the
+        # first port. The detected MAC names the right one at once.
+        It 'finds the port by its detected MAC through the shipped nic.sh'
+            When call emit_and_cat
+            The output should include '. /root/.local/share/alpine-anywhere/lib/nic.sh'
+            The output should include 'aa_pick_nic "$NETWORK_INTERFACE" "$NETWORK_MAC" "$AA_LINK_WAIT"'
+            The output should not include "sleep 3"
+        End
+    End
+
+    Describe 'generate_pivot_init() and the port address'
+        stage_config() {
+            run_privileged() { "$@"; }
+            PIVOT_DIR=$(mktemp -d)
+            mkdir -p "$PIVOT_DIR/sbin"
+            src=$(mktemp -d)
+            SCRIPT_DIR="$src"; INSTALL_BASE_DIR="$src"; INSTALL_CACHE_DIR="$src"
+            INSTALL_MODE=false; CUSTOM_SCRIPT=; CUSTOM_FILES=; SSH_HOST_KEY_DIR=; DATA_KEYFILE=
+            DETECTED_INTERFACE=eno2; DETECTED_MAC=ac:1f:6b:85:55:cb
+            generate_pivot_init >/dev/null 2>&1
+            grep -E '^(DETECTED|NETWORK)_MAC=' "$PIVOT_DIR/etc/alpine-anywhere/config.env"
+            rm -rf "$PIVOT_DIR" "$src"
+            return 0
+        }
+
+        It 'carries the detected MAC across the pivot for the installer'
+            When call stage_config
+            The line 1 of output should equal 'DETECTED_MAC="ac:1f:6b:85:55:cb"'
+            The line 2 of output should equal 'NETWORK_MAC="ac:1f:6b:85:55:cb"'
+        End
     End
 
     Describe 'generate_pivot_init() and the data passphrase'
