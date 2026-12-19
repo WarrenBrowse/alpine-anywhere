@@ -248,6 +248,18 @@ run_on_remote() {
 # =============================================================================
 
 # Detect local network configuration (for local mode)
+# udhcpc is the client of every Alpine source, alpine-anywhere installs
+# included. Read as static, a provider lease (a /32 with the gateway outside
+# it) is replayed by the pivot without the on-link route, IPv4 never comes
+# back, and the network gate leaves the box in the RAM environment.
+source_uses_dhcp() {
+    local c
+    for c in dhclient dhcpcd udhcpc; do
+        pgrep -x "$c" >/dev/null 2>&1 && return 0
+    done
+    ip -4 route show default 2>/dev/null | grep -q ' proto dhcp'
+}
+
 detect_local_network() {
     log_step "Detecting local network configuration..."
 
@@ -316,9 +328,8 @@ detect_local_network() {
     DETECTED_HOSTNAME=$(echo "$DETECTED_HOSTNAME" | tr -cd '[:alnum:]-' | head -c 63)
     log_info "Detected hostname: $DETECTED_HOSTNAME"
 
-    # DHCP status
     NETWORK_IS_DHCP=false
-    if pgrep -x dhclient >/dev/null 2>&1 || pgrep -x dhcpcd >/dev/null 2>&1; then
+    if source_uses_dhcp; then
         NETWORK_IS_DHCP=true
     fi
     log_info "Network type: $([ "$NETWORK_IS_DHCP" = "true" ] && echo "DHCP" || echo "Static")"

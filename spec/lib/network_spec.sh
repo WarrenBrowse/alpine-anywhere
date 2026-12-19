@@ -293,4 +293,41 @@ Describe 'network.sh'
         End
     End
 
+    Describe 'source_uses_dhcp()'
+        # An alpine-anywhere source leases through busybox udhcpc (ifupdown
+        # `inet dhcp`). Read as static, the pivot set the bare /32 with a
+        # gateway outside it, the default route was refused, and the network
+        # gate kept the reinstall from ever starting.
+        Include lib/exec.sh
+        no_proto_route() { echo "default via 172.31.1.1 dev eth0 metric 202"; }
+
+        It 'reads a running udhcpc as DHCP'
+            pgrep() { [ "$2" = udhcpc ]; }
+            ip() { no_proto_route; }
+            When call source_uses_dhcp
+            The status should be success
+        End
+
+        It 'reads a default route installed by a DHCP client as DHCP'
+            pgrep() { return 1; }
+            ip() { echo "default via 172.31.1.1 dev eth0 proto dhcp src 10.0.0.2 metric 100"; }
+            When call source_uses_dhcp
+            The status should be success
+        End
+
+        It 'still reads dhclient as DHCP'
+            pgrep() { [ "$2" = dhclient ]; }
+            ip() { no_proto_route; }
+            When call source_uses_dhcp
+            The status should be success
+        End
+
+        It 'reads a host with no DHCP client and a static default route as static'
+            pgrep() { return 1; }
+            ip() { no_proto_route; }
+            When call source_uses_dhcp
+            The status should be failure
+        End
+    End
+
 End
