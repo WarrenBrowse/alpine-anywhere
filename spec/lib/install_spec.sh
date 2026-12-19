@@ -979,4 +979,19 @@ Describe 'setup_system_ssh() authorized_keys fallback'
         The contents of file "$WORK/target/root/.ssh/authorized_keys" should include "AAAAKEYTWO"
         The result of function keyfile should equal 2
     End
+
+    # The s6 takeover starts the RAM installer from a PID 1 with no HOME; under
+    # `set -u` the fallback stopped the image build of every in-place
+    # reinstall of an s6 host.
+    no_home_build() {
+        unset HOME
+        set -u
+        setup_system_ssh "$WORK/target"
+    }
+
+    It 'reads the root keys when the installer runs with no HOME'
+        When run no_home_build
+        The status should be success
+        The contents of file "$WORK/target/root/.ssh/authorized_keys" should include "AAAAKEYONE"
+    End
 End

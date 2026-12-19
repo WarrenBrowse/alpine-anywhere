@@ -2003,8 +2003,9 @@ setup_system_ssh() {
     # `/root/.ssh/authorized_keys` are the SAME file: appending both doubled the
     # key list, every persist re-baked the doubled file into the next image, and
     # a fleet exit reached 321 lines for 4 distinct keys.
+    # The s6 takeover runs the RAM installer from a PID 1 with no HOME.
     if [ ! -s "${root}/root/.ssh/authorized_keys" ]; then
-        _ak_home="$HOME/.ssh/authorized_keys"
+        _ak_home="${HOME:-/root}/.ssh/authorized_keys"
         _ak_root="${ROOT_AUTHORIZED_KEYS:-/root/.ssh/authorized_keys}"
         _ak_srcs="$_ak_home"
         [ "$(readlink -f "$_ak_root" 2>/dev/null || echo "$_ak_root")" \
