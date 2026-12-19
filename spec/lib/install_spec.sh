@@ -788,6 +788,59 @@ Describe 'partition safety (mounted gate + tolerant parted)'
             When call assert_disk_not_mounted /dev/sdzz
             The status should be success
         End
+
+        # The LUKS mapping of an encrypted source survives the pivot: its
+        # filesystems are unmounted, the mapping stays open over the data
+        # partition. It passed the mount check, the GPT was rewritten, and
+        # luksFormat then failed on a device in use.
+        fake_held_disk() {
+            AA_SYS_CLASS_BLOCK=$(mktemp -d)
+            mkdir -p "$AA_SYS_CLASS_BLOCK/sdzz" "$AA_SYS_CLASS_BLOCK/sdzz1/holders" \
+                "$AA_SYS_CLASS_BLOCK/sdzz4/holders" "$AA_SYS_CLASS_BLOCK/dm-0/dm"
+            echo aa-data > "$AA_SYS_CLASS_BLOCK/dm-0/dm/name"
+            ln -s ../../dm-0 "$AA_SYS_CLASS_BLOCK/sdzz4/holders/dm-0"
+        }
+        drop_fake_disk() { rm -rf "$AA_SYS_CLASS_BLOCK"; unset AA_SYS_CLASS_BLOCK; }
+
+        It 'refuses a disk whose partition is still held by a device-mapper device'
+            fake_held_disk
+            When run assert_disk_not_mounted /dev/sdzz
+            The status should be failure
+            The stderr should include "sdzz4 held by aa-data"
+            The stderr should include "has NOT been modified"
+            drop_fake_disk
+        End
+    End
+
+    Describe 'release_disk_holders()'
+        setup() {
+            AA_SYS_CLASS_BLOCK=$(mktemp -d)
+            mkdir -p "$AA_SYS_CLASS_BLOCK/sdzz4/holders" "$AA_SYS_CLASS_BLOCK/dm-0/dm"
+            echo aa-data > "$AA_SYS_CLASS_BLOCK/dm-0/dm/name"
+            ln -s ../../dm-0 "$AA_SYS_CLASS_BLOCK/sdzz4/holders/dm-0"
+            CALLS=$(mktemp)
+        }
+        cleanup() { rm -rf "$AA_SYS_CLASS_BLOCK" "$CALLS"; unset AA_SYS_CLASS_BLOCK; }
+        Before 'setup'
+        After 'cleanup'
+        command_exists() { return 0; }
+        ensure_host_pkg() { :; }
+
+        It 'closes the mapping left open on a partition of the target'
+            cryptsetup() { echo "cryptsetup $*" >> "$CALLS"; rm "$AA_SYS_CLASS_BLOCK/sdzz4/holders/dm-0"; }
+            When call release_disk_holders /dev/sdzz
+            The status should be success
+            The contents of file "$CALLS" should equal "cryptsetup close aa-data"
+            The stderr should include "aa-data"
+        End
+
+        It 'leaves a disk with no holder alone'
+            rm "$AA_SYS_CLASS_BLOCK/sdzz4/holders/dm-0"
+            cryptsetup() { echo "cryptsetup $*" >> "$CALLS"; }
+            When call release_disk_holders /dev/sdzz
+            The status should be success
+            The contents of file "$CALLS" should equal ""
+        End
     End
 
     Describe 'parted_tolerant()'

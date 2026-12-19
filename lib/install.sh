@@ -222,7 +222,7 @@ detect_disk_layout() {
 # re-read failure: that blocks the pivot's own loop-device path, which is exactly
 # how aa installs onto a just-freed disk.
 assert_disk_not_mounted() {
-    local disk="$1" base mounted
+    local disk="$1" base mounted held
     base=$(basename "$disk")
     mounted=$(awk -v d="/dev/${base}" 'index($1, d)==1 {print "  "$1" on "$2}' /proc/mounts 2>/dev/null)
     if [ -n "$mounted" ]; then
@@ -230,6 +230,41 @@ assert_disk_not_mounted() {
 $mounted
 Unmount them (or reboot) and retry. The disk has NOT been modified."
     fi
+    held=$(disk_partition_holders "$disk" | while read -r p h; do echo "  $p held by $h"; done)
+    if [ -n "$held" ]; then
+        die "Refusing to repartition $disk: partition(s) still held by a device-mapper device:
+$held
+Close them (cryptsetup close, dmsetup remove) or reboot and retry. The disk has NOT been modified."
+    fi
+}
+
+# "<partition> <dm name>" for every device stacked on the disk. The LUKS data
+# mapping of an encrypted source survives the pivot (its filesystems are
+# unmounted, the mapping stays open), passes the mount check, and makes
+# luksFormat fail with the GPT already rewritten.
+disk_partition_holders() {
+    local base sys part h name
+    base=$(basename "$1")
+    sys="${AA_SYS_CLASS_BLOCK:-/sys/class/block}"
+    for part in "$sys/$base" "$sys/$base"?*; do
+        [ -d "$part/holders" ] || continue
+        for h in "$part/holders"/*; do
+            [ -e "$h" ] || [ -L "$h" ] || continue
+            name=$(cat "$sys/$(basename "$h")/dm/name" 2>/dev/null) || name=$(basename "$h")
+            echo "$(basename "$part") $name"
+        done
+    done
+}
+
+release_disk_holders() {
+    local part name
+    [ -n "$(disk_partition_holders "$1")" ] || return 0
+    command_exists cryptsetup || ensure_host_pkg cryptsetup
+    disk_partition_holders "$1" | while read -r part name; do
+        log_info "Closing ${name}, still open on ${part}, before repartitioning"
+        cryptsetup close "$name" 2>/dev/null || dmsetup remove "$name" 2>/dev/null \
+            || log_warn "Could not close ${name}; the disk gate will refuse to repartition"
+    done
 }
 
 # Run a parted command, tolerating its non-zero exit on a disk the kernel can't
@@ -2207,6 +2242,7 @@ run_ab_install() {
     for _p in $(awk -v d="$disk" '$1 ~ ("^" d) {print $2}' /proc/mounts 2>/dev/null | sort -r); do
         umount -l "$_p" 2>/dev/null || true
     done
+    release_disk_holders "$disk"
     create_partition_layout "$disk" "$with_data"
     format_partitions "$disk" "$with_data"
 
